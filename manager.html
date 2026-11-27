@@ -509,6 +509,34 @@
   .status-line.ok { color: var(--green); }
   .status-line.bad { color: var(--red); }
 
+  /* ---------- DNS 指引 ---------- */
+  .callout {
+    margin-top: 14px; padding: 14px 16px;
+    background: var(--bg-sunken); border: 1px solid var(--line);
+    border-radius: var(--r-md);
+  }
+  .callout-title {
+    font-size: 12px; font-weight: 600; color: var(--text);
+    margin-bottom: 10px; letter-spacing: -0.01em;
+  }
+  .dns-item {
+    display: flex; align-items: baseline; flex-wrap: wrap;
+    gap: 7px; margin-bottom: 7px;
+  }
+  .dns-tag {
+    flex: none; font-size: 10px; font-weight: 600; letter-spacing: .02em;
+    color: var(--text-2); background: var(--fill);
+    border-radius: 5px; padding: 2px 6px;
+  }
+  .dns-item code {
+    font-family: var(--mono); font-size: 11px; color: var(--text);
+    background: var(--bg-elev); border: 1px solid var(--line);
+    border-radius: 6px; padding: 3px 8px; word-break: break-all;
+    line-height: 1.5;
+  }
+  .callout .row-hint { margin-top: 9px; }
+  input:disabled { opacity: .5; cursor: not-allowed; }
+
   /* ---------- Hero card ---------- */
   .hero-card {
     background: var(--bg-elev); border: 1px solid var(--line);
@@ -791,6 +819,9 @@
   <symbol id="i-inbox" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
     <path d="M21 12.5V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-6.5"/><path d="M3 12.5l2.8-7A2 2 0 0 1 7.7 4h8.6a2 2 0 0 1 1.9 1.5L21 12.5h-5l-1.4 2.6H9.4L8 12.5H3z"/>
   </symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18z"/>
+  </symbol>
 </svg>
 
 <div class="app">
@@ -1046,13 +1077,54 @@
           </div>
 
           <div class="section">
+            <h2 class="section-title">自定义域名</h2>
+            <div class="list">
+              <div class="row row-form">
+                <div class="row-label">域名</div>
+                <div class="row-ctrl">
+                  <input type="text" id="repoDomain" placeholder="repo.example.com" spellcheck="false" autocapitalize="off" autocomplete="off">
+                  <div class="row-hint">只填域名本身，不要带 https:// 或路径。留空则使用默认的 GitHub Pages 地址</div>
+                </div>
+              </div>
+              <div class="row row-form">
+                <div class="row-label">绑定状态</div>
+                <div class="row-ctrl">
+                  <div id="domainState" style="font-size:12.5px;color:var(--text-3)">连接仓库后自动检测</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="actions">
+              <button class="btn" id="btnBindDomain"><svg class="i"><use href="#i-globe"/></svg>保存并绑定到 Pages</button>
+              <button class="btn" id="btnCheckDns"><svg class="i"><use href="#i-refresh"/></svg>检查 DNS</button>
+            </div>
+            <div class="status-line" id="domainStatus"></div>
+
+            <div class="callout">
+              <div class="callout-title">在域名商后台加这两条记录</div>
+              <div class="dns-item">
+                <span class="dns-tag">子域名</span>
+                <code id="dnsCname">repo.example.com　CNAME　owner.github.io</code>
+              </div>
+              <div class="dns-item">
+                <span class="dns-tag">根域名</span>
+                <code>example.com　A　185.199.108.153 / .109 / .110 / .111</code>
+              </div>
+              <div class="row-hint">
+                CNAME 的值只填 <b>owner.github.io</b>，<b>不要带仓库名</b>——带了会 404。
+                记录生效后 HTTPS 证书由 GitHub 自动签发，最长约 1 小时；证书就绪前别急着开「Enforce HTTPS」。
+              </div>
+            </div>
+          </div>
+
+          <div class="section">
             <h2 class="section-title">高级</h2>
             <div class="list">
               <div class="row row-form">
                 <div class="row-label">访问地址</div>
                 <div class="row-ctrl">
                   <input type="text" id="repoBaseUrl" placeholder="https://yourname.github.io/my-repo">
-                  <div class="row-hint">留空则自动推断为 GitHub Pages 地址；绑定自定义域名时填这里</div>
+                  <div class="row-hint" id="baseUrlHint">留空则自动推断为 GitHub Pages 地址。填了上面的自定义域名后，这里会被忽略</div>
                 </div>
               </div>
             </div>
@@ -1219,6 +1291,7 @@
     editing: null,
     depSel: null,
     lastRun: null,
+    pages: null,
     page: 'dashboard'
   };
 
@@ -1466,7 +1539,28 @@
   /* ------------------------------------------------------------------ */
   /* 数据加载                                                            */
   /* ------------------------------------------------------------------ */
+  /* 把用户输入的各种写法清洗成纯域名，与构建脚本的 normalize_domain 保持一致 */
+  function normalizeDomain(raw) {
+    var d = String(raw || '').trim();
+    if (!d) return '';
+    d = d.replace(/^[a-z][a-z0-9+.\-]*:\/\//i, '');
+    d = d.split('/')[0];
+    var at = d.lastIndexOf('@');
+    if (at >= 0) d = d.slice(at + 1);
+    d = d.split(':')[0].replace(/^\.+|\.+$/g, '');
+    if (!d) return '';
+    // 中文等国际化域名转 Punycode，GitHub 只认这种
+    if (/[^\x00-\x7f]/.test(d)) {
+      try { d = new URL('http://' + d).hostname; } catch (e) { return ''; }
+    }
+    d = d.toLowerCase();
+    if (!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/.test(d)) return '';
+    return d;
+  }
+
   function pagesUrl() {
+    var domain = normalizeDomain(state.repo && state.repo.customDomain);
+    if (domain) return 'https://' + domain;
     if (state.repo && state.repo.baseUrl) return String(state.repo.baseUrl).replace(/\/$/, '');
     var parts = state.cfg.slug.split('/');
     var owner = (parts[0] || '').toLowerCase();
@@ -1475,6 +1569,13 @@
     if (repo.toLowerCase() === owner + '.github.io') return 'https://' + owner + '.github.io';
     return 'https://' + owner + '.github.io/' + repo;
   }
+
+  /* 默认的 GitHub Pages 地址（不受自定义域名影响），DNS 指引里要用 */
+  function defaultPagesHost() {
+    var owner = (state.cfg.slug.split('/')[0] || '').toLowerCase();
+    return owner ? owner + '.github.io' : 'owner.github.io';
+  }
+
 
   function loadRepoConfig() {
     return Promise.all([getFile('config/repo.json'), getFile('config/packages.json')])
@@ -1926,12 +2027,35 @@
     $('repoMaintainer').value = r.maintainer || '';
     $('repoSection').value = r.section || '';
     $('repoBaseUrl').value = r.baseUrl || '';
+    $('repoDomain').value = r.customDomain || '';
     $('repoLinks').value = (r.links || []).map(function (l) {
       return (l.title || '') + '|' + (l.url || '');
     }).join('\n');
+    syncDomainUI();
+    $('dnsCname').textContent = ($('repoDomain').value.trim() || 'repo.example.com') +
+      '　CNAME　' + defaultPagesHost();
   }
 
-  function saveRepoForm() {
+  /* 填了域名就禁用「访问地址」，避免两处冲突 */
+  function syncDomainUI() {
+    var has = !!normalizeDomain($('repoDomain').value);
+    var base = $('repoBaseUrl');
+    base.disabled = has;
+    $('baseUrlHint').textContent = has
+      ? '已由自定义域名接管，此处留空即可。构建时会自动使用 https://' + normalizeDomain($('repoDomain').value)
+      : '留空则自动推断为 GitHub Pages 地址。填了上面的自定义域名后，这里会被忽略';
+  }
+
+  function saveRepoForm(opts) {
+    opts = opts || {};
+
+    var rawDomain = $('repoDomain').value.trim();
+    var domain = normalizeDomain(rawDomain);
+    if (rawDomain && !domain) {
+      toast('域名格式不对：' + rawDomain, 'bad');
+      return Promise.reject(new Error('域名格式不对'));
+    }
+
     var links = $('repoLinks').value.split('\n').map(function (line) {
       var i = line.indexOf('|');
       if (i < 0) return null;
@@ -1947,7 +2071,9 @@
       accent: $('repoAccent').value.trim(),
       maintainer: $('repoMaintainer').value.trim(),
       section: $('repoSection').value.trim(),
-      baseUrl: $('repoBaseUrl').value.trim(),
+      // 域名生效时清掉 baseUrl，防止两处地址打架
+      baseUrl: domain ? '' : $('repoBaseUrl').value.trim(),
+      customDomain: domain,
       links: links
     });
 
@@ -1955,19 +2081,159 @@
     btn.disabled = true;
     btn.textContent = '提交中…';
 
-    putFile('config/repo.json', JSON.stringify(next, null, 2) + '\n',
+    return putFile('config/repo.json', JSON.stringify(next, null, 2) + '\n',
             'update repo settings', state.repoSha)
       .then(function (res) {
         state.repo = next;
         if (res && res.content) state.repoSha = res.content.sha;
-        toast('源设置已保存', 'ok');
+        if (!opts.silent) toast('源设置已保存', 'ok');
         updatePublishInfo();
       })
-      .catch(function (err) { toast('保存失败：' + err.message, 'bad'); })
+      .catch(function (err) {
+        toast('保存失败：' + err.message, 'bad');
+        throw err;
+      })
       .then(function () {
         btn.disabled = false;
         btn.textContent = '保存源设置';
+      }, function (e) {
+        btn.disabled = false;
+        btn.textContent = '保存源设置';
+        throw e;
       });
+  }
+
+  /* ---- 自定义域名 ---- */
+  function renderDomainState() {
+    var el = $('domainState');
+    if (!el) return;
+    if (!state.cfg.slug) {
+      el.textContent = '连接仓库后自动检测';
+      el.style.color = 'var(--text-3)';
+      return;
+    }
+    var info = state.pages;
+    if (!info) {
+      el.textContent = '读取失败 · Token 需要 repo 权限';
+      el.style.color = 'var(--text-3)';
+      return;
+    }
+    if (!info.cname) {
+      el.textContent = '未绑定 · 当前使用 ' + defaultPagesHost();
+      el.style.color = 'var(--text-2)';
+      return;
+    }
+    var cert = info.https_certificate && info.https_certificate.state;
+    var note = info.https_enforced ? 'HTTPS 已强制'
+             : (cert === 'approved' ? '证书已签发' : '证书签发中');
+    el.textContent = '已绑定 ' + info.cname + ' · ' + note;
+    el.style.color = 'var(--green)';
+  }
+
+  function loadPagesInfo() {
+    if (!state.cfg.slug) {
+      state.pages = null;
+      renderDomainState();
+      return Promise.resolve();
+    }
+    return api('GET', '/pages')
+      .then(function (info) { state.pages = info || null; })
+      .catch(function () { state.pages = null; })
+      .then(renderDomainState);
+  }
+
+  function bindDomain() {
+    if (!state.cfg.slug) { toast('请先连接仓库', 'bad'); return; }
+
+    var raw = $('repoDomain').value.trim();
+    var domain = normalizeDomain(raw);
+    if (raw && !domain) { toast('域名格式不对：' + raw, 'bad'); return; }
+
+    var btn = $('btnBindDomain');
+    var old = btn.innerHTML;
+    btn.disabled = true;
+
+    // api() 对 404 返回 null，这里必须显式确认 Pages 已启用，否则会静默失败
+    api('GET', '/pages')
+      .then(function (info) {
+        if (!info) throw new Error('仓库还没有启用 Pages，先去 Settings → Pages 选 GitHub Actions');
+        btn.textContent = '保存中…';
+        return saveRepoForm({ silent: true });
+      })
+      .then(function () {
+        btn.textContent = '绑定中…';
+        setStatus('domainStatus', domain
+          ? '正在把 ' + domain + ' 绑定到 GitHub Pages…'
+          : '正在解除域名绑定…', '');
+        return api('PUT', '/pages', { cname: domain || null });
+      })
+      .then(loadPagesInfo)
+      .then(function () {
+        if (domain) {
+          setStatus('domainStatus',
+            '已绑定 ' + domain + '。确认 DNS 生效后，重新触发一次构建，让 Packages 里的地址切到新域名。', 'ok');
+          toast('域名已绑定', 'ok');
+        } else {
+          setStatus('domainStatus', '已解绑，站点改回 ' + defaultPagesHost(), 'ok');
+          toast('已解绑域名', 'ok');
+        }
+        updatePublishInfo();
+      })
+      .catch(function (err) {
+        var msg = (err && err.message) ? err.message : String(err);
+        if (/already|in use|taken|reserved/i.test(msg)) msg = '这个域名已被其他仓库占用，或不被 GitHub 接受';
+        if (/Invalid/i.test(msg)) msg = '域名格式不被 GitHub 接受，检查有没有多余字符';
+        setStatus('domainStatus', msg, 'bad');
+        toast('绑定失败：' + msg, 'bad');
+      })
+      .then(function () {
+        btn.disabled = false;
+        btn.innerHTML = old;
+      });
+  }
+
+  function checkDns() {
+    var domain = normalizeDomain($('repoDomain').value);
+    if (!domain) { toast('先填写域名再检查', 'bad'); return; }
+
+    var target = defaultPagesHost();
+    var btn = $('btnCheckDns');
+    btn.disabled = true;
+    setStatus('domainStatus', '正在查询 ' + domain + ' 的 DNS 记录…', '');
+
+    var ghA = ['185.199.108.153', '185.199.109.153', '185.199.110.153', '185.199.111.153'];
+
+    function q(type) {
+      return fetch('https://cloudflare-dns.com/dns-query?name=' + encodeURIComponent(domain) +
+                   '&type=' + type, { headers: { accept: 'application/dns-json' } })
+        .then(function (r) { return r.ok ? r.json() : null; });
+    }
+
+    Promise.all([q('CNAME'), q('A')]).then(function (res) {
+      var cnames = ((res[0] && res[0].Answer) || [])
+        .filter(function (a) { return a.type === 5; })
+        .map(function (a) { return String(a.data).replace(/\.$/, '').toLowerCase(); });
+      var ips = ((res[1] && res[1].Answer) || [])
+        .filter(function (a) { return a.type === 1; })
+        .map(function (a) { return a.data; });
+
+      var okCname = cnames.some(function (c) { return c === target || /\.github\.io$/.test(c); });
+      var okA = ips.some(function (ip) { return ghA.indexOf(ip) >= 0; });
+
+      if (okCname) {
+        setStatus('domainStatus', 'CNAME 已指向 ' + cnames.join(', ') + '，DNS 正确', 'ok');
+      } else if (okA) {
+        setStatus('domainStatus', 'A 记录指向 GitHub Pages（' + ips.join(', ') + '），DNS 正确', 'ok');
+      } else if (cnames.length || ips.length) {
+        setStatus('domainStatus', '记录存在但没指向 GitHub Pages：' +
+          (cnames.length ? 'CNAME → ' + cnames.join(', ') : 'A → ' + ips.join(', ')), 'bad');
+      } else {
+        setStatus('domainStatus', '查不到 ' + domain + ' 的 CNAME / A 记录，可能还没添加或还没生效', 'bad');
+      }
+    }).catch(function () {
+      setStatus('domainStatus',
+        '浏览器内查询失败（跨域被拦）。用终端验证：dig ' + domain + ' CNAME +short', 'bad');
+    }).then(function () { btn.disabled = false; });
   }
 
   /* ------------------------------------------------------------------ */
@@ -2025,6 +2291,8 @@
       return loadRepoConfig().catch(function () {});
     }).then(function () {
       return syncOnline(true);
+    }).then(function () {
+      return loadPagesInfo();
     }).then(function () {
       renderAll();
     }).catch(function (err) {
@@ -2128,7 +2396,12 @@
       if (e.dataTransfer && e.dataTransfer.files) uploadFiles(e.dataTransfer.files);
     });
 
-    $('btnSaveRepo').addEventListener('click', saveRepoForm);
+    $('btnSaveRepo').addEventListener('click', function () {
+      saveRepoForm().catch(function () {});
+    });
+    $('btnBindDomain').addEventListener('click', bindDomain);
+    $('btnCheckDns').addEventListener('click', checkDns);
+    $('repoDomain').addEventListener('input', syncDomainUI);
     $('btnSaveDepiction').addEventListener('click', saveDepiction);
     $('btnPreviewDepiction').addEventListener('click', previewDepiction);
 

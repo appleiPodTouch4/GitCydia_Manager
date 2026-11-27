@@ -4,6 +4,7 @@
   "icon": "icons/repo.png",
   "banner": "",
   "baseUrl": "",
+  "customDomain": "",
   "maintainer": "YourName <you@example.com>",
   "author": "YourName",
   "section": "Tweaks",

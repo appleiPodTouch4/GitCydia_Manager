@@ -107,7 +107,7 @@ Token 只存在本机浏览器的 localStorage，不会发给任何第三方，�
 | **概览** | 插件数量、最近构建状态、源地址，以及快捷入口 |
 | **插件管理** | 拖拽上传 `.deb`、搜索、编辑展示信息、置顶 / 隐藏、删除 |
 | **描述页** | 为单个插件编辑自定义详情页 HTML，可实时预览 |
-| **源设置** | 源名称、描述、作者、图标、主题色、友情链接、自定义域名 |
+| **源设置** | 源名称、描述、作者、图标、主题色、友情链接、自定义域名（一键绑定 Pages + DNS 检查） |
 | **构建发布** | 查看源地址与构建状态、复制地址、手动触发构建 |
 | **设置** | GitHub 连接、主题、边栏折叠、清除本地凭据 |
 
@@ -155,7 +155,9 @@ Token 只存在本机浏览器的 localStorage，不会发给任何第三方，�
 
 ## 部署细节
 
-**源地址**：`https://<用户名>.github.io/<仓库名>/`
+**源地址**：`https://<用户名>.github.io/<仓库名>/`，绑定自定义域名后以域名为准。
+
+构建时地址按这个优先级决定：`--base-url` 参数 → `customDomain` → `baseUrl` → 从 `GITHUB_REPOSITORY` 自动推断。所以换仓库名不用改配置。
 
 生成的 APT 仓库是 flat repo：
 
@@ -166,8 +168,47 @@ Token 只存在本机浏览器的 localStorage，不会发给任何第三方，�
 | `index.html` | 源主页（Cydia 内置浏览器可见） |
 | `depictions/*.html` | 每个插件的详情页 |
 
-**自定义域名**：在 `config/repo.json` 填 `baseUrl`（如 `https://repo.example.com`），
-或在管理面板「源设置 → 自定义访问地址」里改。改了之后记得同步在仓库 Pages 设置里绑定域名。
+### 自定义域名
+
+把源挂到自己的域名下，比如 `repo.example.com`。
+
+**面板里操作（推荐）**
+
+1. 打开 **源设置 → 自定义域名**，填 `repo.example.com`。只填域名，不要带 `https://` 和路径，带了也会被自动清洗。中文域名会自动转成 Punycode（`域名.com` → `xn--eqrt2g.com`），因为 GitHub 只认这种形式
+2. 点 **「保存并绑定到 Pages」**：一次完成两件事——写入 `config/repo.json` 的 `customDomain`，并调用 GitHub Pages API 绑定域名
+3. 到域名商后台加 DNS 记录：
+
+   | 场景 | 记录类型 | 值 |
+   |---|---|---|
+   | 子域名 `repo.example.com` | `CNAME` | `<用户名>.github.io` |
+   | 根域名 `example.com` | `A` | `185.199.108.153`<br>`185.199.109.153`<br>`185.199.110.153`<br>`185.199.111.153` |
+
+   CNAME 的值**只填 `<用户名>.github.io`，不要带仓库名**，带了会 404。
+4. 点 **「检查 DNS」** 确认记录已经生效（浏览器里查不到时，用 `dig repo.example.com CNAME +short`）
+5. 重新触发一次构建，让 `Packages`、主页按钮、depiction 里的地址全部切到新域名
+
+**为什么是调 API，而不是生成 CNAME 文件**
+
+因为本项目用 GitHub Actions 部署。官方文档明确说明：从自定义 Actions 工作流发布时，**任何 CNAME 文件都会被忽略**，域名必须配置在仓库的 Pages 设置里。所以面板那个按钮走的是 `PUT /repos/{owner}/{repo}/pages` 接口。
+
+构建脚本依然会在 `public/` 下生成一份 `CNAME`（内容就是域名），它只在你以后改回「从分支部署」时才有用，不影响 Actions 部署。
+
+**HTTPS**
+
+DNS 生效后 GitHub 会自动申请证书，最长约 1 小时。等绑定状态里的「证书签发中」变成「证书已签发」，再去 Pages 设置勾选 **Enforce HTTPS**，提前勾会失败。
+
+**手动方式**
+
+```bash
+curl -X PUT \
+  -H "Authorization: Bearer <token>" \
+  -H "Accept: application/vnd.github+json" \
+  https://api.github.com/repos/<owner>/<repo>/pages \
+  -d '{"cname":"repo.example.com"}'
+```
+
+解绑传 `{"cname":null}`。也可以直接在 `config/repo.json` 里写 `"customDomain": "repo.example.com"`——构建时源地址会自动变成 `https://repo.example.com`，但**域名绑定仍然要在 Pages 设置里做**，否则访问还是走 `.github.io`。
+
 
 **图标**：`icons/repo.png` 是源图标，可直接替换；也可以用 `python3 scripts/make_icon.py` 重新生成配色。
 
@@ -193,11 +234,26 @@ GitHub 单文件限制 100 MB，仓库建议控制在 1 GB 内。大包建议拆
 **私有仓库能用吗**
 GitHub Pages 对私有仓库的支持取决于账户套餐，且 Pages 站点通常是公开的。插件源本身要公开才方便设备访问。
 
+**绑定了自定义域名，访问还是 404**
+按这个顺序查：① DNS 有没有生效（面板点「检查 DNS」，或 `dig 域名 CNAME +short`，应该返回 `<用户名>.github.io`）；② CNAME 记录里是不是误带了仓库名（带了会 404，去掉）；③ Pages 设置里 Custom domain 是不是同一个域名。DNS 刚改完通常要等几分钟到几小时。
+
+**面板绑定域名报 422 / already in use**
+这个域名已经被别的仓库或别的 GitHub 账号占用了。GitHub Pages 的自定义域名全局唯一。要么先去旧仓库解绑，要么换个子域名。另外根域名不能同时又被别的站点用。
+
+**域名绑好了但 Packages 里的链接还是 .github.io**
+域名绑定不会自动重写已部署的文件。面板点「立即触发构建」跑一次，构建脚本会按 `customDomain` 重新生成全部链接。
+
+**开启 Enforce HTTPS 失败**
+证书还没签发完。刚绑定的域名 GitHub 要申请 Let's Encrypt 证书，最长 1 小时。等绑定状态显示「证书已签发」再勾选。用了 CAA 记录的话，必须有一条值为 `letsencrypt.org`。
+
 ---
 
 ## 本地预览构建结果
 
 ```bash
+# 有自定义域名时不用传 --base-url，会读 config/repo.json 的 customDomain
+python3 scripts/build_repo.py
+# 想临时换个地址预览就加参数
 python3 scripts/build_repo.py --base-url https://你的域名
 python3 -m http.server 8080 --directory public
 ```

@@ -218,7 +218,45 @@ def load_json(path: Path, default):
         return default
 
 
+def normalize_domain(raw: str) -> str:
+    """把用户填的各种写法清洗成纯域名。
+
+    接受 https://repo.example.com/、repo.example.com、REPO.Example.com/zh 等，
+    统一得到 repo.example.com；中文等国际化域名自动转成 Punycode（GitHub 只认这种）。
+    非法或为空时返回空串。
+    """
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+
+    text = re.sub(r"^[a-z][a-z0-9+.\-]*://", "", text, flags=re.I)  # 去掉协议
+    text = text.split("/", 1)[0]                                    # 去掉路径
+    text = text.split("@")[-1]                                      # 去掉 userinfo
+    text = text.split(":", 1)[0]                                    # 去掉端口
+    text = text.strip(".")
+    if not text:
+        return ""
+
+    if any(ord(ch) > 127 for ch in text):                           # IDN → Punycode
+        try:
+            text = text.encode("idna").decode("ascii")
+        except (UnicodeError, UnicodeDecodeError):
+            return ""
+
+    text = text.lower()
+    label = r"[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?"
+    if not re.match(r"^%s(?:\.%s)+$" % (label, label), text):
+        return ""
+    return text
+
+
+
 def guess_base_url(repo_cfg: dict) -> str:
+    # 自定义域名优先级最高：填了就意味着对外地址换到这个域名
+    domain = normalize_domain(repo_cfg.get("customDomain", ""))
+    if domain:
+        return f"https://{domain}"
+
     configured = (repo_cfg.get("baseUrl") or "").strip()
     if configured:
         return configured.rstrip("/")
@@ -231,6 +269,7 @@ def guess_base_url(repo_cfg: dict) -> str:
         return f"https://{owner.lower()}.github.io/{name}"
     # 本地构建时的占位地址
     return "https://example.github.io/repo"
+
 
 
 # --------------------------------------------------------------------------
@@ -537,6 +576,11 @@ def main() -> int:
         return 1
     template = template_path.read_text(encoding="utf-8")
 
+    raw_domain = (repo_cfg.get("customDomain") or "").strip()
+    domain = normalize_domain(raw_domain)
+    if raw_domain and not domain:
+        print(f"!! 自定义域名 {raw_domain!r} 不是合法域名，已忽略", file=sys.stderr)
+
     base_url = (args.base_url or guess_base_url(repo_cfg)).rstrip("/")
     repo_cfg["baseUrl"] = base_url
 
@@ -604,8 +648,17 @@ def main() -> int:
     # 阻止 GitHub Pages 走 Jekyll
     (public / ".nojekyll").write_text("", encoding="utf-8")
 
+    # 自定义域名：写一份 CNAME 备用（Actions 部署模式下 GitHub 会忽略它，
+    # 真正的域名绑定必须在仓库 Settings → Pages 或通过 API 设置）
+    if domain:
+        (public / "CNAME").write_text(domain + "\n", encoding="utf-8")
+
     print(f"== 输出目录 {public}")
     print(f"== 源地址   {base_url}")
+    if domain:
+        print(f"== 自定义域名 {domain}")
+        if base_url != f"https://{domain}":
+            print(f"   !! 访问地址被 --base-url 覆盖为 {base_url}，与域名不一致")
     return 0
 
 
