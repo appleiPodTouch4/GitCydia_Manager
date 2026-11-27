@@ -4,16 +4,22 @@
   "icon": "icons/repo.png",
   "banner": "",
   "baseUrl": "",
-  "customDomain": "",
+  "customDomain": "apt.20090126.xyz",
   "maintainer": "YourName <you@example.com>",
   "author": "YourName",
   "section": "Tweaks",
-  "architectures": ["iphoneos-arm", "iphoneos-arm64"],
+  "architectures": [
+    "iphoneos-arm",
+    "iphoneos-arm64"
+  ],
   "suite": "stable",
   "codename": "ios",
   "version": "1.0",
   "accent": "#0071e3",
   "links": [
-    { "title": "Telegram 频道", "url": "https://t.me/" }
+    {
+      "title": "Telegram 频道",
+      "url": "https://t.me/"
+    }
   ]
 }
