@@ -1,0 +1,18 @@
+{
+  "name": "My Cydia Repo",
+  "description": "一个基于 GitHub Pages 自动构建的 Cydia / Sileo 插件源",
+  "icon": "icons/repo.png",
+  "banner": "",
+  "baseUrl": "",
+  "maintainer": "YourName <you@example.com>",
+  "author": "YourName",
+  "section": "Tweaks",
+  "architectures": ["iphoneos-arm", "iphoneos-arm64"],
+  "suite": "stable",
+  "codename": "ios",
+  "version": "1.0",
+  "accent": "#4dd0e1",
+  "links": [
+    { "title": "Telegram 频道", "url": "https://t.me/" }
+  ]
+}

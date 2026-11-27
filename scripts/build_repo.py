@@ -1,0 +1,589 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+GitCydia Manager —— APT 仓库构建器
+
+扫描 debs/ 目录下的 .deb 文件，解析 control 元数据，
+生成 Cydia / Sileo / Zebra 均可使用的 flat APT 仓库到 public/。
+
+不依赖 dpkg-deb / apt-ftparchive，纯标准库实现（zstd 可选）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import bz2
+import gzip
+import hashlib
+import html
+import io
+import json
+import lzma
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+from datetime import datetime, timedelta, timezone
+from email.utils import formatdate
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# Packages 文件中字段的输出顺序
+FIELD_ORDER = [
+    "Package", "Name", "Version", "Architecture", "Section", "Priority",
+    "Maintainer", "Author", "Depends", "Pre-Depends", "Recommends", "Suggests",
+    "Conflicts", "Replaces", "Provides", "Installed-Size", "Filename", "Size",
+    "MD5sum", "SHA1", "SHA256", "Icon", "Depiction", "SileoDepiction",
+    "Tag", "Homepage", "Description",
+]
+
+
+# --------------------------------------------------------------------------
+# deb 解析
+# --------------------------------------------------------------------------
+
+def _ar_members(data: bytes):
+    """解析 ar 归档，逐个产出 (name, payload)。"""
+    if not data.startswith(b"!<arch>\n"):
+        raise ValueError("不是合法的 ar 归档（deb 文件损坏？）")
+    off = 8
+    total = len(data)
+    while off + 60 <= total:
+        header = data[off:off + 60]
+        if header[58:60] != b"`\n":
+            break
+        raw_name = header[0:16].decode("utf-8", "replace").strip()
+        raw_size = header[48:58].decode("utf-8", "replace").strip()
+        try:
+            size = int(raw_size)
+        except ValueError:
+            break
+        start = off + 60
+        end = start + size
+        yield raw_name.rstrip("/"), data[start:end]
+        off = end + (size % 2)  # ar 成员按偶数对齐
+
+
+def _decompress(name: str, blob: bytes) -> bytes:
+    if name.endswith(".gz"):
+        return gzip.decompress(blob)
+    if name.endswith(".xz") or name.endswith(".lzma"):
+        return lzma.decompress(blob)
+    if name.endswith(".bz2"):
+        return bz2.decompress(blob)
+    if name.endswith(".zst") or name.endswith(".zstd"):
+        try:
+            import zstandard  # type: ignore
+            return zstandard.ZstdDecompressor().decompress(blob)
+        except ImportError:
+            proc = subprocess.run(["zstd", "-d", "-c"], input=blob,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            if proc.returncode != 0:
+                raise RuntimeError("需要 zstd 解压支持，请先安装 zstandard 或 zstd 命令")
+            return proc.stdout
+    return blob
+
+
+def read_deb_control(deb_path: Path) -> str:
+    """从 .deb 中取出 control 文本。"""
+    data = deb_path.read_bytes()
+    control_tar = None
+    for name, blob in _ar_members(data):
+        if name.startswith("control.tar"):
+            control_tar = (name, blob)
+            break
+    if control_tar is None:
+        raise ValueError(f"{deb_path.name}: 找不到 control.tar")
+
+    tar_bytes = _decompress(control_tar[0], control_tar[1])
+    with tarfile.open(fileobj=io.BytesIO(tar_bytes), mode="r:") as tf:
+        for member in tf.getmembers():
+            if os.path.basename(member.name) == "control" and member.isfile():
+                raw = tf.extractfile(member)
+                if raw is None:
+                    break
+                return raw.read().decode("utf-8", "replace")
+    raise ValueError(f"{deb_path.name}: control 文件缺失")
+
+
+def parse_control(text: str) -> dict:
+    """解析 deb822 风格 control 文本，保留字段顺序。
+
+    Description 的续行会被折叠进同一个值（保留换行）。
+    """
+    fields: dict[str, str] = {}
+    current = None
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if not line.strip():
+            continue
+        if line[0] in (" ", "\t"):
+            if current:
+                fields[current] += "\n" + line[1:]
+            continue
+        if ":" not in line:
+            continue
+        key, _, value = line.partition(":")
+        key = key.strip()
+        current = key
+        fields[key] = value.strip()
+    return fields
+
+
+def split_description(value: str) -> tuple[str, str]:
+    """把 Description 拆成 (短描述, 长描述正文)。"""
+    if not value:
+        return "", ""
+    lines = value.split("\n")
+    summary = lines[0].strip()
+    body_lines = []
+    for line in lines[1:]:
+        stripped = line.strip()
+        body_lines.append("" if stripped == "." else stripped)
+    body = "\n".join(body_lines).strip("\n")
+    return summary, body
+
+
+def fold_description(summary: str, body: str) -> str:
+    """把 (短描述, 长描述) 合成为 control 中的 Description 值。"""
+    out = [summary or "No description provided."]
+    if body:
+        for line in body.replace("\r\n", "\n").strip("\n").split("\n"):
+            out.append(" ." if not line.strip() else " " + line.rstrip())
+    return "\n".join(out)
+
+
+def format_control(fields: dict) -> str:
+    """按固定顺序输出 control / Packages 条目。"""
+    ordered = []
+    seen = set()
+    for key in FIELD_ORDER:
+        if key in fields and fields[key] != "":
+            ordered.append((key, fields[key]))
+            seen.add(key)
+    for key, value in fields.items():
+        if key not in seen and key not in ("_file", "_mtime") and value != "":
+            ordered.append((key, value))
+
+    lines = []
+    for key, value in ordered:
+        value = str(value)
+        if "\n" in value:
+            first, _, rest = value.partition("\n")
+            lines.append(f"{key}: {first}")
+            lines.extend(rest.split("\n"))
+        else:
+            lines.append(f"{key}: {value}")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------
+# 工具函数
+# --------------------------------------------------------------------------
+
+def human_size(num: int) -> str:
+    if num < 1024:
+        return f"{num} B"
+    for unit in ("KB", "MB", "GB"):
+        num /= 1024.0
+        if num < 1024:
+            return f"{num:.1f} {unit}"
+    return f"{num:.1f} TB"
+
+
+def url_join(base: str, path: str) -> str:
+    if not path:
+        return ""
+    if re.match(r"^https?://", path):
+        return path
+    return base.rstrip("/") + "/" + path.lstrip("/")
+
+
+def pretty_name(identifier: str) -> str:
+    tail = identifier.split(".")[-1]
+    return tail.replace("-", " ").replace("_", " ").title()
+
+
+def load_json(path: Path, default):
+    if not path.exists():
+        return default
+    try:
+        with path.open("r", encoding="utf-8") as fh:
+            return json.load(fh)
+    except json.JSONDecodeError as exc:
+        print(f"!! {path.name} 解析失败：{exc}", file=sys.stderr)
+        return default
+
+
+def guess_base_url(repo_cfg: dict) -> str:
+    configured = (repo_cfg.get("baseUrl") or "").strip()
+    if configured:
+        return configured.rstrip("/")
+
+    slug = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    owner, _, name = slug.partition("/")
+    if owner and name:
+        if name.lower() == f"{owner.lower()}.github.io":
+            return f"https://{owner}.github.io"
+        return f"https://{owner.lower()}.github.io/{name}"
+    # 本地构建时的占位地址
+    return "https://example.github.io/repo"
+
+
+# --------------------------------------------------------------------------
+# 构建流程
+# --------------------------------------------------------------------------
+
+def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> list[dict]:
+    debs_dir = ROOT / "debs"
+    entries = []
+
+    deb_files = sorted(p for p in debs_dir.glob("*.deb") if p.is_file())
+    for deb_path in deb_files:
+        rel_path = deb_path.relative_to(ROOT).as_posix()
+        try:
+            control = parse_control(read_deb_control(deb_path))
+        except Exception as exc:  # noqa: BLE001
+            print(f"!! 跳过 {deb_path.name}：{exc}", file=sys.stderr)
+            continue
+
+        identifier = control.get("Package", "").strip()
+        if not identifier:
+            print(f"!! 跳过 {deb_path.name}：control 缺少 Package 字段", file=sys.stderr)
+            continue
+
+        # 支持按包标识符或文件名定向覆盖
+        override = {}
+        for key in (identifier, deb_path.name):
+            if key in overrides:
+                override = overrides[key]
+                break
+
+        if override.get("hidden"):
+            continue
+
+        summary, body = split_description(control.get("Description", ""))
+        summary = override.get("summary") or summary
+        body = override.get("description") or body
+
+        fields = dict(control)
+        fields["Description"] = fold_description(summary, body)
+        if override.get("name"):
+            fields["Name"] = override["name"]
+        elif not fields.get("Name"):
+            fields["Name"] = pretty_name(identifier)
+        if override.get("version"):
+            fields["Version"] = override["version"]
+        if override.get("section"):
+            fields["Section"] = override["section"]
+        if override.get("author"):
+            fields["Author"] = override["author"]
+        if override.get("depends"):
+            fields["Depends"] = override["depends"]
+        if override.get("homepage"):
+            fields["Homepage"] = override["homepage"]
+        if not fields.get("Maintainer"):
+            fields["Maintainer"] = repo_cfg.get("maintainer", "unknown <unknown@example.com>")
+        if not fields.get("Section"):
+            fields["Section"] = repo_cfg.get("section", "Tweaks")
+
+        # 文件信息
+        blob = deb_path.read_bytes()
+        fields["Filename"] = rel_path
+        fields["Size"] = str(len(blob))
+        fields["MD5sum"] = hashlib.md5(blob).hexdigest()
+        fields["SHA1"] = hashlib.sha1(blob).hexdigest()
+        fields["SHA256"] = hashlib.sha256(blob).hexdigest()
+
+        icon = override.get("icon") or ""
+        if icon:
+            fields["Icon"] = url_join(base_url, icon)
+        elif "Icon" in fields:
+            fields["Icon"] = url_join(base_url, fields["Icon"])
+
+        depiction = override.get("depiction") or f"depictions/{identifier}.html"
+        fields["Depiction"] = url_join(base_url, depiction)
+
+        entries.append({
+            "identifier": identifier,
+            "fields": fields,
+            "name": fields.get("Name", identifier),
+            "version": fields.get("Version", "0.0"),
+            "summary": summary,
+            "body": body,
+            "icon": icon or fields.get("Icon", ""),
+            "banner": override.get("banner", ""),
+            "screenshots": override.get("screenshots", []) or [],
+            "changelog": override.get("changelog", ""),
+            "section": fields.get("Section", "Tweaks"),
+            "author": fields.get("Author") or fields.get("Maintainer", ""),
+            "architecture": fields.get("Architecture", "iphoneos-arm"),
+            "size": len(blob),
+            "sizeText": human_size(len(blob)),
+            "filename": rel_path,
+            "downloadUrl": url_join(base_url, rel_path),
+            "depictionUrl": fields["Depiction"],
+            "depends": fields.get("Depends", ""),
+            "depictionSource": depiction,
+            "featured": bool(override.get("featured")),
+            "hidden": False,
+        })
+
+    entries.sort(key=lambda item: (not item["featured"], item["name"].lower()))
+    return entries
+
+
+def build_packages_file(entries: list[dict]) -> str:
+    blocks = [format_control(item["fields"]) for item in entries]
+    return "\n\n".join(blocks) + ("\n" if blocks else "")
+
+
+def build_release(repo_cfg: dict, base_url: str, files: list[Path], public: Path) -> str:
+    now = formatdate(usegmt=True)
+    archs = repo_cfg.get("architectures") or ["iphoneos-arm"]
+    lines = [
+        f"Origin: {repo_cfg.get('name', 'Cydia Repo')}",
+        f"Label: {repo_cfg.get('name', 'Cydia Repo')}",
+        f"Suite: {repo_cfg.get('suite', 'stable')}",
+        f"Version: {repo_cfg.get('version', '1.0')}",
+        f"Codename: {repo_cfg.get('codename', 'ios')}",
+        "Architectures: " + " ".join(archs),
+        "Components: main",
+        f"Description: {repo_cfg.get('description', '').replace(chr(10), ' ')}",
+        f"Date: {now}",
+    ]
+
+    md5_lines, sha_lines = [], []
+    for path in files:
+        data = path.read_bytes()
+        rel = path.relative_to(public).as_posix()
+        md5_lines.append(f" {hashlib.md5(data).hexdigest()} {len(data):16d} {rel}")
+        sha_lines.append(f" {hashlib.sha256(data).hexdigest()} {len(data):16d} {rel}")
+
+    lines.append("MD5Sum:")
+    lines.extend(md5_lines)
+    lines.append("SHA256:")
+    lines.extend(sha_lines)
+    return "\n".join(lines) + "\n"
+
+
+def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
+    esc = html.escape
+    shots = "".join(
+        f'<div class="shot"><img src="{esc(url_join(repo_cfg["baseUrl"], s))}" alt=""></div>'
+        for s in entry["screenshots"]
+    )
+    body_html = esc(entry["body"]).replace("\n", "<br>")
+    changelog_html = esc(entry["changelog"]).replace("\n", "<br>") if entry["changelog"] else ""
+    icon = url_join(repo_cfg["baseUrl"], entry["icon"]) if entry["icon"] else ""
+
+    return f"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>{esc(entry['name'])}</title>
+<style>
+  * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
+  body {{ margin:0; padding:18px 16px 40px; background:#0b0f14; color:#e6edf3;
+         font-family:-apple-system,"Helvetica Neue",Arial,sans-serif; font-size:15px; line-height:1.6; }}
+  .head {{ display:block; overflow:hidden; margin-bottom:16px; }}
+  .icon {{ float:left; width:64px; height:64px; border-radius:15px; background:#151b23;
+           border:1px solid #232c37; margin-right:14px; overflow:hidden; }}
+  .icon img {{ width:100%; height:100%; object-fit:cover; display:block; }}
+  h1 {{ font-size:19px; margin:2px 0 4px; }}
+  .ver {{ color:#8b98a5; font-size:13px; }}
+  .meta {{ margin:14px 0; padding:12px 14px; background:#151b23; border:1px solid #232c37;
+           border-radius:12px; font-size:13px; color:#a9b6c4; }}
+  .meta b {{ color:#e6edf3; font-weight:600; }}
+  .card {{ background:#151b23; border:1px solid #232c37; border-radius:12px;
+           padding:14px 15px; margin-bottom:12px; }}
+  .card h2 {{ font-size:14px; margin:0 0 8px; color:{accent}; font-weight:600; }}
+  .shot {{ margin-bottom:10px; }}
+  .shot img {{ width:100%; border-radius:10px; display:block; }}
+  .btn {{ display:block; text-align:center; padding:12px; border-radius:10px; margin-top:10px;
+          background:linear-gradient(135deg,{accent},#7c5cff); color:#06202a;
+          font-weight:700; text-decoration:none; }}
+</style>
+</head>
+<body>
+  <div class="head">
+    <div class="icon">{f'<img src="{esc(icon)}" alt="">' if icon else ''}</div>
+    <h1>{esc(entry['name'])}</h1>
+    <div class="ver">{esc(entry['identifier'])} · v{esc(entry['version'])}</div>
+  </div>
+  <div class="meta">
+    作者 <b>{esc(entry['author'] or '未知')}</b><br>
+    大小 <b>{esc(entry['sizeText'])}</b>　架构 <b>{esc(entry['architecture'])}</b><br>
+    分类 <b>{esc(entry['section'])}</b>
+  </div>
+  <div class="card"><h2>介绍</h2>{body_html or esc(entry['summary'])}</div>
+  {'<div class="card"><h2>截图</h2>' + shots + '</div>' if shots else ''}
+  {'<div class="card"><h2>更新日志</h2>' + changelog_html + '</div>' if changelog_html else ''}
+  {'<div class="card"><h2>依赖</h2>' + esc(entry['depends']) + '</div>' if entry['depends'] else ''}
+  <a class="btn" href="{esc(entry['downloadUrl'])}">下载 .deb</a>
+</body>
+</html>
+"""
+
+
+def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: str, accent: str) -> str:
+    esc = html.escape
+    repo_url = base_url.rstrip("/")
+    encoded = repo_url.replace("://", "%3A%2F%2F").replace("/", "%2F")
+
+    cards = []
+    for item in entries:
+        icon_url = url_join(base_url, item["icon"]) if item["icon"] else ""
+        letter = esc(item["name"][:1].upper())
+        if icon_url:
+            icon_html = (
+                f'<img src="{esc(icon_url)}" alt="" '
+                f'onerror="this.style.display=\'none\';this.parentNode.className+=\' noicon\';">'
+                f'<span class="letter">{letter}</span>'
+            )
+        else:
+            icon_html = f'<span class="letter">{letter}</span>'
+
+        summary = esc(item["summary"] or "")
+        search_blob = esc(" ".join([item["name"], item["identifier"], summary,
+                                    item["section"], item["author"]]).lower())
+        cards.append(f"""
+      <div class="pkg" data-s="{search_blob}">
+        <div class="pkg-icon">{icon_html}</div>
+        <div class="pkg-body">
+          <div class="pkg-top">
+            <span class="pkg-name">{esc(item['name'])}</span>
+            <span class="pkg-ver">v{esc(item['version'])}</span>
+          </div>
+          <div class="pkg-id">{esc(item['identifier'])}</div>
+          <div class="pkg-desc">{summary}</div>
+          <div class="pkg-meta">{esc(item['section'])} · {esc(item['architecture'])} · {esc(item['sizeText'])}</div>
+          <div class="pkg-actions">
+            <a class="mini" href="{esc(item['depictionUrl'])}">详情</a>
+            <a class="mini" href="{esc(item['downloadUrl'])}">下载 .deb</a>
+          </div>
+        </div>
+      </div>""")
+
+    update_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
+
+    links_html = "".join(
+        f'<a class="mini" href="{esc(l.get("url", "#"))}" target="_blank">{esc(l.get("title", "链接"))}</a>'
+        for l in (repo_cfg.get("links") or []) if l.get("url")
+    )
+
+    replacements = {
+        "{{REPO_NAME}}": esc(repo_cfg.get("name", "Cydia Repo")),
+        "{{REPO_DESC}}": esc(repo_cfg.get("description", "")),
+        "{{REPO_URL}}": esc(repo_url),
+        "{{ACCENT}}": accent,
+        "{{PACKAGE_COUNT}}": str(len(entries)),
+        "{{UPDATED}}": update_time,
+        "{{CARDS}}": "".join(cards) if cards else
+                     '<div class="empty">这个源里还没有插件。<br>使用本地管理面板上传第一个 .deb 吧。</div>',
+        "{{CYDIA_LINK}}": "cydia://url/https://cydia.saurik.com/api/share#?source=" + encoded,
+        "{{SILEO_LINK}}": "sileo://source/" + repo_url,
+        "{{ZEBRA_LINK}}": "zbra://sources/add/" + repo_url,
+        "{{ICON_URL}}": esc(url_join(base_url, repo_cfg.get("icon", ""))),
+        "{{MAINTAINER}}": esc(repo_cfg.get("author") or repo_cfg.get("maintainer", "")),
+        "{{LINKS}}": links_html,
+        "{{YEAR}}": str(datetime.now().year),
+    }
+    out = template
+    for key, value in replacements.items():
+        out = out.replace(key, value)
+    return out
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="构建 Cydia / Sileo APT 仓库")
+    parser.add_argument("--base-url", default="", help="仓库对外访问地址，默认自动推断")
+    parser.add_argument("--out", default="public", help="输出目录")
+    args = parser.parse_args()
+
+    repo_cfg = load_json(ROOT / "config" / "repo.json", {})
+    overrides = load_json(ROOT / "config" / "packages.json", {})
+    template_path = ROOT / "templates" / "index.html"
+    if not template_path.exists():
+        print(f"!! 缺少模板 {template_path}", file=sys.stderr)
+        return 1
+    template = template_path.read_text(encoding="utf-8")
+
+    base_url = (args.base_url or guess_base_url(repo_cfg)).rstrip("/")
+    repo_cfg["baseUrl"] = base_url
+
+    public = ROOT / args.out
+    if public.exists():
+        shutil.rmtree(public)
+    public.mkdir(parents=True)
+
+    entries = collect_packages(repo_cfg, overrides, base_url)
+    print(f"== 发现 {len(entries)} 个插件包")
+
+    # 复制 deb
+    for item in entries:
+        src = ROOT / item["filename"]
+        dst = public / item["filename"]
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    # 复制图标
+    icons_src = ROOT / "icons"
+    if icons_src.exists():
+        shutil.copytree(icons_src, public / "icons", dirs_exist_ok=True)
+
+    # depiction 页面：优先用自定义文件，否则生成默认页
+    dep_dir = public / "depictions"
+    dep_dir.mkdir(parents=True, exist_ok=True)
+    custom_dep = ROOT / "depictions"
+    for item in entries:
+        target = dep_dir / f"{item['identifier']}.html"
+        source = custom_dep / f"{item['identifier']}.html"
+        if source.exists():
+            shutil.copy2(source, target)
+        else:
+            target.write_text(render_depiction(item, repo_cfg, repo_cfg.get("accent", "#4dd0e1")),
+                              encoding="utf-8")
+
+    # Packages 系列
+    packages_text = build_packages_file(entries)
+    packages_path = public / "Packages"
+    packages_path.write_text(packages_text, encoding="utf-8")
+    (public / "Packages.gz").write_bytes(gzip.compress(packages_text.encode("utf-8"), 9))
+    (public / "Packages.bz2").write_bytes(bz2.compress(packages_text.encode("utf-8"), 9))
+
+    # Release
+    release = build_release(repo_cfg, base_url,
+                            [public / "Packages", public / "Packages.gz", public / "Packages.bz2"],
+                            public)
+    (public / "Release").write_text(release, encoding="utf-8")
+
+    # 主页
+    (public / "index.html").write_text(
+        render_index(template, repo_cfg, entries, base_url, repo_cfg.get("accent", "#4dd0e1")),
+        encoding="utf-8")
+
+    # 给管理面板/外部工具用的数据快照
+    (public / "repo-data.json").write_text(json.dumps({
+        "repo": {k: v for k, v in repo_cfg.items() if k != "baseUrl"},
+        "baseUrl": base_url,
+        "updated": datetime.now(timezone.utc).isoformat(),
+        "packages": [
+            {k: v for k, v in item.items() if k != "fields"} for item in entries
+        ],
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    # 阻止 GitHub Pages 走 Jekyll
+    (public / ".nojekyll").write_text("", encoding="utf-8")
+
+    print(f"== 输出目录 {public}")
+    print(f"== 源地址   {base_url}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

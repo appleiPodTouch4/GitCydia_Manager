@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<title>{{REPO_NAME}}</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: rgba(0,0,0,0); }
+  html, body {
+    margin: 0; padding: 0;
+    background: #0b0f14; color: #e6edf3;
+    font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", "PingFang SC", Arial, sans-serif;
+    font-size: 15px; line-height: 1.6;
+  }
+  body {
+    background-image:
+      radial-gradient(800px 400px at 15% -10%, rgba(77,208,225,0.14), transparent 70%),
+      radial-gradient(700px 380px at 90% 0%, rgba(124,92,255,0.16), transparent 70%);
+    background-repeat: no-repeat;
+    padding: 26px 16px 50px;
+  }
+  .wrap { max-width: 860px; margin: 0 auto; }
+
+  /* ---------- Hero ---------- */
+  .hero { text-align: center; padding: 12px 0 22px; }
+  .hero-icon {
+    width: 84px; height: 84px; margin: 0 auto 14px;
+    border-radius: 20px; overflow: hidden;
+    background: #151b23; border: 1px solid #263140;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.45);
+  }
+  .hero-icon img { width: 100%; height: 100%; display: block; }
+  .hero h1 { font-size: 25px; margin: 0 0 8px; letter-spacing: -0.3px; font-weight: 700; }
+  .tagline { color: #93a1b0; margin: 0 auto 14px; max-width: 520px; font-size: 14px; }
+  .stats { color: #7b8896; font-size: 12.5px; }
+  .stats b { color: {{ACCENT}}; font-weight: 600; }
+  .stats .dot { margin: 0 8px; opacity: .45; }
+
+  /* ---------- Panel ---------- */
+  .panel {
+    background: #111720; border: 1px solid #202a36; border-radius: 16px;
+    padding: 16px 15px; margin-bottom: 16px;
+  }
+  .panel-title {
+    font-size: 12px; text-transform: uppercase; letter-spacing: 1.2px;
+    color: #7b8896; margin-bottom: 12px; font-weight: 600;
+  }
+  .btns { font-size: 0; margin: 0 -4px; }
+  .btn {
+    display: inline-block; width: 33.33%; padding: 0 4px;
+    text-decoration: none; color: #06202a;
+  }
+  .btn span {
+    display: block; text-align: center; padding: 12px 4px;
+    border-radius: 12px; font-weight: 700; font-size: 14px;
+    background: -webkit-linear-gradient(top, #6fe3f2, {{ACCENT}});
+    background: linear-gradient(135deg, #6fe3f2, {{ACCENT}});
+    box-shadow: 0 6px 16px rgba(77,208,225,0.18);
+  }
+  .btn-cydia span {
+    color: #2a1100;
+    background: -webkit-linear-gradient(top, #ffdca8, #f0a63c);
+    background: linear-gradient(135deg, #ffdca8, #f0a63c);
+    box-shadow: 0 6px 16px rgba(240,166,60,0.18);
+  }
+  .btn-sileo span {
+    color: #fff;
+    background: -webkit-linear-gradient(top, #8f78ff, #6c4cff);
+    background: linear-gradient(135deg, #8f78ff, #6c4cff);
+    box-shadow: 0 6px 16px rgba(108,76,255,0.22);
+  }
+
+  .urlbox { margin-top: 12px; font-size: 0; }
+  .urlbox input {
+    display: inline-block; width: 78%; vertical-align: top;
+    background: #0b1016; border: 1px solid #202a36; border-radius: 10px;
+    color: #9fb0c0; padding: 10px 12px; font-size: 1px;
+    font-family: Menlo, Consolas, monospace; outline: none;
+  }
+  .urlbox input { font-size: 12px; }
+  .urlbox button {
+    display: inline-block; width: 21%; margin-left: 1%; vertical-align: top;
+    background: #1b2532; border: 1px solid #263140; color: #cfe0ee;
+    padding: 10px 6px; border-radius: 10px; font-size: 12.5px;
+    font-family: inherit; cursor: pointer;
+  }
+  .urlbox button:active { background: #24303f; }
+  .hint { color: #6c7887; font-size: 12px; margin: 10px 0 0; }
+
+  /* ---------- Search ---------- */
+  .searchbar { margin: 4px 0 14px; }
+  .searchbar input {
+    width: 100%; padding: 12px 15px; border-radius: 12px;
+    background: #111720; border: 1px solid #202a36; color: #e6edf3;
+    font-size: 14px; outline: none; font-family: inherit;
+    -webkit-appearance: none;
+  }
+  .searchbar input:focus { border-color: {{ACCENT}}; }
+
+  /* ---------- Package list ---------- */
+  .pkg {
+    display: block; overflow: hidden; position: relative;
+    background: #111720; border: 1px solid #202a36; border-radius: 14px;
+    padding: 14px; margin-bottom: 10px;
+  }
+  .pkg-icon {
+    float: left; width: 58px; height: 58px; margin-right: 13px;
+    border-radius: 14px; overflow: hidden; background: #1a2230;
+    border: 1px solid #263140; text-align: center; position: relative;
+  }
+  .pkg-icon img { width: 100%; height: 100%; display: block; }
+  .pkg-icon .letter {
+    position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+    line-height: 58px; font-size: 23px; font-weight: 700; color: #5f7085;
+  }
+  .pkg-icon img + .letter { display: none; }
+  .pkg-icon.noicon img { display: none; }
+  .pkg-icon.noicon .letter { display: block; }
+  .pkg-body { overflow: hidden; }
+  .pkg-top { margin-bottom: 1px; }
+  .pkg-name { font-weight: 650; font-size: 15.5px; color: #f0f6fb; }
+  .pkg-ver {
+    display: inline-block; margin-left: 7px; padding: 1px 7px;
+    background: rgba(77,208,225,0.11); color: {{ACCENT}};
+    border-radius: 6px; font-size: 11px; font-weight: 600; vertical-align: 1px;
+  }
+  .pkg-id { color: #64707e; font-size: 11.5px; font-family: Menlo, Consolas, monospace; }
+  .pkg-desc { color: #9dabba; font-size: 13px; margin: 6px 0 7px; }
+  .pkg-meta { color: #5f6b79; font-size: 11.5px; margin-bottom: 9px; }
+  .pkg-actions { font-size: 0; }
+  .mini {
+    display: inline-block; padding: 6px 13px; margin-right: 7px;
+    border-radius: 8px; background: #1a2230; border: 1px solid #263140;
+    color: #b9c9d8; font-size: 12px; text-decoration: none;
+  }
+  .mini:active { background: #24303f; }
+
+  .empty {
+    text-align: center; color: #6c7887; font-size: 13.5px;
+    padding: 44px 16px; border: 1px dashed #263140; border-radius: 14px;
+  }
+
+  /* ---------- Footer ---------- */
+  .foot {
+    text-align: center; color: #55606d; font-size: 11.5px;
+    margin-top: 26px; padding-top: 18px; border-top: 1px solid #1a222c;
+  }
+  .foot a { color: #7b8896; text-decoration: none; }
+
+  @media (max-width: 380px) {
+    .pkg-icon { width: 50px; height: 50px; }
+    .pkg-icon .letter { line-height: 50px; font-size: 20px; }
+    .hero h1 { font-size: 22px; }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="hero">
+    <div class="hero-icon"><img src="{{ICON_URL}}" alt="" onerror="this.parentNode.style.background='#1a2230';this.style.display='none';"></div>
+    <h1>{{REPO_NAME}}</h1>
+    <p class="tagline">{{REPO_DESC}}</p>
+    <div class="stats"><b>{{PACKAGE_COUNT}}</b> 个插件<span class="dot">·</span>更新于 {{UPDATED}}</div>
+  </div>
+
+  <div class="panel">
+    <div class="panel-title">添加到你的设备</div>
+    <div class="btns">
+      <a class="btn btn-cydia" href="{{CYDIA_LINK}}"><span>Cydia</span></a>
+      <a class="btn btn-sileo" href="{{SILEO_LINK}}"><span>Sileo</span></a>
+      <a class="btn btn-zebra" href="{{ZEBRA_LINK}}"><span>Zebra</span></a>
+    </div>
+    <div class="urlbox">
+      <input id="repo-url" type="text" readonly value="{{REPO_URL}}">
+      <button type="button" onclick="copyUrl(this)">复制</button>
+    </div>
+    <p class="hint">在 iPhone / iPad 上点击对应按钮，即可自动把本源添加到 Cydia、Sileo 或 Zebra。</p>
+  </div>
+
+  <div class="searchbar">
+    <input id="q" type="text" placeholder="搜索插件名称、标识符或分类…" onkeyup="filterList()" onchange="filterList()">
+  </div>
+
+  <div id="list">{{CARDS}}</div>
+
+  <div class="foot">
+    {{REPO_NAME}} · 由 {{MAINTAINER}} 维护<br>
+    <span style="opacity:.7">基于 GitCydia Manager 自动构建 {{YEAR}}</span>
+    {{LINKS}}
+  </div>
+</div>
+
+<script>
+function filterList() {
+  var q = document.getElementById('q').value.toLowerCase();
+  var items = document.getElementById('list').getElementsByTagName('div');
+  for (var i = 0; i < items.length; i++) {
+    var el = items[i];
+    if (el.className.indexOf('pkg') === -1) continue;
+    var blob = el.getAttribute('data-s') || '';
+    el.style.display = (q === '' || blob.indexOf(q) !== -1) ? '' : 'none';
+  }
+}
+
+function copyUrl(btn) {
+  var input = document.getElementById('repo-url');
+  input.select();
+  input.setSelectionRange(0, 99999);
+  var ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+  if (!ok && navigator.clipboard) {
+    navigator.clipboard.writeText(input.value); ok = true;
+  }
+  if (ok) {
+    var old = btn.innerHTML;
+    btn.innerHTML = '已复制';
+    setTimeout(function () { btn.innerHTML = old; }, 1400);
+  }
+}
+</script>
+</body>
+</html>
