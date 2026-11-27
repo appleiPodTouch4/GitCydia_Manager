@@ -1402,6 +1402,15 @@
         'Content-Type': 'application/json'
       },
       body: body ? JSON.stringify(body) : undefined
+    }).catch(function (err) {
+      // fetch 抛出 TypeError 基本都是请求没发出去，最常见的是被 CSP 拦了
+      var msg = (err && err.message) ? String(err.message) : '';
+      if ((err && err.name === 'TypeError') ||
+          /failed to fetch|networkerror|load failed|network request failed/i.test(msg)) {
+        throw new Error('请求没能发出去。如果你是在对话的预览面板里打开的，' +
+                        '那里的安全策略会拦截 api.github.com —— 请用 Chrome 或 Safari 直接打开 manager.html');
+      }
+      throw err;
     }).then(function (res) {
       if (res.status === 404) return null;
       return res.text().then(function (txt) {
