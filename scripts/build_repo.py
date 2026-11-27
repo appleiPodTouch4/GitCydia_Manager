@@ -388,25 +388,47 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
 <title>{esc(entry['name'])}</title>
 <style>
   * {{ box-sizing: border-box; -webkit-tap-highlight-color: transparent; }}
-  body {{ margin:0; padding:18px 16px 40px; background:#0b0f14; color:#e6edf3;
-         font-family:-apple-system,"Helvetica Neue",Arial,sans-serif; font-size:15px; line-height:1.6; }}
-  .head {{ display:block; overflow:hidden; margin-bottom:16px; }}
-  .icon {{ float:left; width:64px; height:64px; border-radius:15px; background:#151b23;
-           border:1px solid #232c37; margin-right:14px; overflow:hidden; }}
-  .icon img {{ width:100%; height:100%; object-fit:cover; display:block; }}
-  h1 {{ font-size:19px; margin:2px 0 4px; }}
-  .ver {{ color:#8b98a5; font-size:13px; }}
-  .meta {{ margin:14px 0; padding:12px 14px; background:#151b23; border:1px solid #232c37;
-           border-radius:12px; font-size:13px; color:#a9b6c4; }}
-  .meta b {{ color:#e6edf3; font-weight:600; }}
-  .card {{ background:#151b23; border:1px solid #232c37; border-radius:12px;
-           padding:14px 15px; margin-bottom:12px; }}
-  .card h2 {{ font-size:14px; margin:0 0 8px; color:{accent}; font-weight:600; }}
-  .shot {{ margin-bottom:10px; }}
-  .shot img {{ width:100%; border-radius:10px; display:block; }}
-  .btn {{ display:block; text-align:center; padding:12px; border-radius:10px; margin-top:10px;
-          background:linear-gradient(135deg,{accent},#7c5cff); color:#06202a;
-          font-weight:700; text-decoration:none; }}
+  body {{
+    margin: 0; padding: 18px 16px 44px;
+    background: #0d0d0f; color: #f5f5f7;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue",
+                 "PingFang SC", Arial, sans-serif;
+    font-size: 15px; line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }}
+  .head {{ overflow: hidden; margin-bottom: 18px; }}
+  .icon {{
+    float: left; width: 62px; height: 62px; border-radius: 14px;
+    background: #1c1c1e; margin-right: 13px; overflow: hidden;
+  }}
+  .icon img {{ width: 100%; height: 100%; object-fit: cover; display: block; }}
+  h1 {{ font-size: 20px; margin: 3px 0 3px; font-weight: 650; letter-spacing: -0.3px; }}
+  .ver {{ color: #98989d; font-size: 12.5px; }}
+  .grid {{ background: #1c1c1e; border-radius: 14px; overflow: hidden; margin-bottom: 12px; }}
+  .grid .gr {{ padding: 11px 14px; border-bottom: 1px solid rgba(255,255,255,0.07); font-size: 13px; }}
+  .grid .gr:last-child {{ border-bottom: none; }}
+  .grid .gr span {{ color: #98989d; display: inline-block; width: 60px; }}
+  .grid .gr b {{ font-weight: 500; }}
+  .card {{ background: #1c1c1e; border-radius: 14px; padding: 14px 15px; margin-bottom: 12px; }}
+  .card h2 {{ font-size: 11.5px; color: #6e6e73; font-weight: 600; margin: 0 0 8px; }}
+  .body {{ font-size: 14px; color: #d1d1d6; }}
+  .shot {{ margin-bottom: 10px; }}
+  .shot img {{ width: 100%; border-radius: 10px; display: block; }}
+  .btn {{
+    display: block; text-align: center; padding: 13px; border-radius: 12px;
+    margin-top: 14px; background: {accent}; color: #fff;
+    font-weight: 600; text-decoration: none; font-size: 14.5px;
+  }}
+  @media (prefers-color-scheme: light) {{
+    body {{ background: #f5f5f7; color: #1d1d1f; }}
+    .icon {{ background: #fff; }}
+    .ver {{ color: #6e6e73; }}
+    .grid, .card {{ background: #fff; }}
+    .grid .gr {{ border-bottom-color: rgba(0,0,0,0.06); }}
+    .grid .gr span {{ color: #6e6e73; }}
+    .card h2 {{ color: #86868b; }}
+    .body {{ color: #3a3a3c; }}
+  }}
 </style>
 </head>
 <body>
@@ -415,15 +437,18 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
     <h1>{esc(entry['name'])}</h1>
     <div class="ver">{esc(entry['identifier'])} · v{esc(entry['version'])}</div>
   </div>
-  <div class="meta">
-    作者 <b>{esc(entry['author'] or '未知')}</b><br>
-    大小 <b>{esc(entry['sizeText'])}</b>　架构 <b>{esc(entry['architecture'])}</b><br>
-    分类 <b>{esc(entry['section'])}</b>
+
+  <div class="grid">
+    <div class="gr"><span>作者</span><b>{esc(entry['author'] or '未知')}</b></div>
+    <div class="gr"><span>大小</span><b>{esc(entry['sizeText'])}</b></div>
+    <div class="gr"><span>架构</span><b>{esc(entry['architecture'])}</b></div>
+    <div class="gr"><span>分类</span><b>{esc(entry['section'])}</b></div>
   </div>
-  <div class="card"><h2>介绍</h2>{body_html or esc(entry['summary'])}</div>
+
+  <div class="card"><h2>介绍</h2><div class="body">{body_html or esc(entry['summary'])}</div></div>
   {'<div class="card"><h2>截图</h2>' + shots + '</div>' if shots else ''}
-  {'<div class="card"><h2>更新日志</h2>' + changelog_html + '</div>' if changelog_html else ''}
-  {'<div class="card"><h2>依赖</h2>' + esc(entry['depends']) + '</div>' if entry['depends'] else ''}
+  {'<div class="card"><h2>更新日志</h2><div class="body">' + changelog_html + '</div></div>' if changelog_html else ''}
+  {'<div class="card"><h2>依赖</h2><div class="body">' + esc(entry['depends']) + '</div></div>' if entry['depends'] else ''}
   <a class="btn" href="{esc(entry['downloadUrl'])}">下载 .deb</a>
 </body>
 </html>
@@ -452,27 +477,26 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         search_blob = esc(" ".join([item["name"], item["identifier"], summary,
                                     item["section"], item["author"]]).lower())
         cards.append(f"""
-      <div class="pkg" data-s="{search_blob}">
-        <div class="pkg-icon">{icon_html}</div>
+      <li class="pkg" data-s="{search_blob}">
+        <div class="pkg-ico">{icon_html}</div>
         <div class="pkg-body">
           <div class="pkg-top">
             <span class="pkg-name">{esc(item['name'])}</span>
-            <span class="pkg-ver">v{esc(item['version'])}</span>
+            <span class="pkg-ver">{esc(item['version'])}</span>
           </div>
           <div class="pkg-id">{esc(item['identifier'])}</div>
           <div class="pkg-desc">{summary}</div>
           <div class="pkg-meta">{esc(item['section'])} · {esc(item['architecture'])} · {esc(item['sizeText'])}</div>
-          <div class="pkg-actions">
-            <a class="mini" href="{esc(item['depictionUrl'])}">详情</a>
-            <a class="mini" href="{esc(item['downloadUrl'])}">下载 .deb</a>
-          </div>
         </div>
-      </div>""")
+        <a class="pkg-go" href="{esc(item['depictionUrl'])}" aria-label="查看详情">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
+        </a>
+      </li>""")
 
     update_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
 
     links_html = "".join(
-        f'<a class="mini" href="{esc(l.get("url", "#"))}" target="_blank">{esc(l.get("title", "链接"))}</a>'
+        f'<a href="{esc(l.get("url", "#"))}" target="_blank">{esc(l.get("title", "链接"))}</a>'
         for l in (repo_cfg.get("links") or []) if l.get("url")
     )
 

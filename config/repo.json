@@ -11,7 +11,7 @@
   "suite": "stable",
   "codename": "ios",
   "version": "1.0",
-  "accent": "#4dd0e1",
+  "accent": "#0071e3",
   "links": [
     { "title": "Telegram 频道", "url": "https://t.me/" }
   ]
