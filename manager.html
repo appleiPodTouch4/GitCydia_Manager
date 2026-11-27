@@ -822,6 +822,15 @@
   <symbol id="i-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a15 15 0 0 1 0 18a15 15 0 0 1 0-18z"/>
   </symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 7.5A2 2 0 0 1 5 5.5h3.6a2 2 0 0 1 1.5.7l1.1 1.3H19a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>
+  </symbol>
+  <symbol id="i-up" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 19V5"/><path d="M6 11l6-6 6 6"/>
+  </symbol>
+  <symbol id="i-down" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12 5v14"/><path d="M18 13l-6 6-6-6"/>
+  </symbol>
 </svg>
 
 <div class="app">
@@ -849,6 +858,9 @@
         </button>
         <button class="sb-item" data-page="packages" data-title="插件管理">
           <svg class="i"><use href="#i-box"/></svg><span class="sb-label">插件管理</span><span class="sb-badge" id="navPkgCount">0</span>
+        </button>
+        <button class="sb-item" data-page="categories" data-title="分类管理">
+          <svg class="i"><use href="#i-folder"/></svg><span class="sb-label">分类管理</span><span class="sb-badge" id="navCatCount">0</span>
         </button>
         <button class="sb-item" data-page="depictions" data-title="描述页">
           <svg class="i"><use href="#i-doc"/></svg><span class="sb-label">描述页</span>
@@ -963,6 +975,16 @@
             <p>上传 .deb，编辑展示信息，改动会通过 commit 触发自动构建</p>
           </div>
 
+          <div class="list" style="margin-bottom:12px">
+            <div class="row row-form">
+              <div class="row-label">上传到</div>
+              <div class="row-ctrl">
+                <select id="upCat"></select>
+                <div class="row-hint">选择分类后文件会放进 debs/分类目录/；选「暂不分类」则直接放在 debs/ 根目录</div>
+              </div>
+            </div>
+          </div>
+
           <div class="dropzone" id="dropzone">
             <div class="dz-icon"><svg class="i"><use href="#i-upload"/></svg></div>
             <div class="dz-text">
@@ -987,6 +1009,50 @@
             <div class="empty">
               <svg class="i"><use href="#i-inbox"/></svg>
               连接仓库后点击「刷新」加载列表
+            </div>
+          </div>
+        </section>
+
+        <!-- ------------------------- 分类管理 ------------------------- -->
+        <section class="page" id="page-categories">
+          <div class="page-head">
+            <h1>分类管理</h1>
+            <p>每个分类对应 debs/ 下的一个子目录，分类名称会写进 Packages 的 Section 字段</p>
+          </div>
+
+          <div class="section">
+            <h2 class="section-title">新建分类</h2>
+            <div class="list">
+              <div class="row row-form">
+                <div class="row-label">显示名称</div>
+                <div class="row-ctrl">
+                  <input type="text" id="catName" placeholder="插件 / 主题 / 工具" autocomplete="off">
+                  <div class="row-hint">Cydia 里显示的分类名，可以用中文</div>
+                </div>
+              </div>
+              <div class="row row-form">
+                <div class="row-label">目录名</div>
+                <div class="row-ctrl">
+                  <input type="text" id="catSlug" placeholder="tweaks" autocomplete="off">
+                  <div class="row-hint">决定 debs/ 下的子目录名，只用小写字母、数字和短横线</div>
+                </div>
+              </div>
+              <div class="row">
+                <button class="btn btn-primary" id="btnAddCat">
+                  <svg class="i"><use href="#i-plus"/></svg><span class="btn-label">创建分类</span>
+                </button>
+              </div>
+            </div>
+            <div class="status-line" id="catStatus"></div>
+          </div>
+
+          <div class="section">
+            <h2 class="section-title">全部分类</h2>
+            <div class="list" id="catList">
+              <div class="empty">连接仓库后加载</div>
+            </div>
+            <div class="row-hint" style="margin-top:9px;padding-left:2px">
+              删除分类不会删掉插件，需要先把里面的插件移动到其他分类
             </div>
           </div>
         </section>
@@ -1286,6 +1352,7 @@
     repo: null, repoSha: null,
     packages: {}, packagesSha: null,
     debs: [],
+    categories: [],
     online: null,
     parsed: {},
     editing: null,
@@ -1306,6 +1373,68 @@
   }
   function encPath(p) { return p.split('/').map(encodeURIComponent).join('/'); }
   function isMobile() { return window.innerWidth <= 900; }
+
+  /* ------------------------------------------------------------------ */
+  /* 分类工具（slug 规则与构建脚本的 slugify_category 保持一致）          */
+  /* ------------------------------------------------------------------ */
+  function slugifyCat(raw) {
+    return String(raw == null ? '' : raw)
+      .trim().toLowerCase()
+      .replace(/\s+/g, '-')
+      .replace(/[^a-z0-9_-]/g, '')
+      .replace(/[-_]{2,}/g, '-')
+      .replace(/^[-_]+|[-_]+$/g, '');
+  }
+  function prettifyCat(slug) {
+    var s = String(slug || '').replace(/[-_]+/g, ' ').trim();
+    if (!s) return '';
+    return s.replace(/(^|\s)([a-z])/g, function (m, sp, ch) { return sp + ch.toUpperCase(); });
+  }
+  /* debs/tweaks/x.deb -> tweaks；debs/x.deb -> ''（与构建脚本 dir_category 一致） */
+  function catSlugOf(path) {
+    var parts = String(path || '').split('/');
+    if (parts.length < 3 || parts[0] !== 'debs') return '';
+    var seg = parts[1];
+    if (!seg || seg.charAt(0) === '.' || seg.charAt(0) === '_') return '';
+    return slugifyCat(seg) || seg;
+  }
+  function normalizeCats(list) {
+    var out = [];
+    (list || []).forEach(function (c, i) {
+      if (typeof c === 'string') c = { slug: c };
+      if (!c) return;
+      var slug = slugifyCat(c.slug || c.id || c.name);
+      if (!slug) return;
+      if (out.some(function (x) { return x.slug === slug; })) return;
+      out.push({
+        slug: slug,
+        name: String(c.name || '').trim() || prettifyCat(slug),
+        order: Number(c.order) || (i + 1)
+      });
+    });
+    return out.sort(function (a, b) { return a.order - b.order; });
+  }
+  /* 配置里的分类 + 磁盘上实际存在的目录，合并后按 order 排 */
+  function allCategories() {
+    var map = {}, maxOrder = 0;
+    (state.categories || []).forEach(function (c) {
+      if (map[c.slug]) return;
+      map[c.slug] = { slug: c.slug, name: c.name, order: c.order };
+      if (c.order > maxOrder) maxOrder = c.order;
+    });
+    (state.debs || []).forEach(function (deb) {
+      var slug = deb.dir || catSlugOf(deb.path);
+      if (!slug || map[slug]) return;
+      maxOrder += 1;
+      map[slug] = { slug: slug, name: prettifyCat(slug), order: maxOrder };
+    });
+    return Object.keys(map).map(function (k) { return map[k]; })
+      .sort(function (a, b) { return a.order - b.order || a.slug.localeCompare(b.slug); });
+  }
+  function catNameOf(slug) {
+    var hit = allCategories().filter(function (c) { return c.slug === slug; })[0];
+    return hit ? hit.name : (slug || '');
+  }
 
   function toast(msg, kind) {
     var el = document.createElement('div');
@@ -1457,6 +1586,14 @@
         return { text: b64decode(data.content), sha: data.sha, size: data.size };
       });
   }
+  /* 只要 sha / 大小，不解码内容（deb 是二进制，解码没意义还慢） */
+  function getFileMeta(path) {
+    return api('GET', '/contents/' + encPath(path) + '?ref=' + encodeURIComponent(state.cfg.branch))
+      .then(function (data) {
+        if (!data || Array.isArray(data)) return null;
+        return { sha: data.sha, size: data.size };
+      });
+  }
   function putFile(path, content, message, sha, isBinary) {
     var body = {
       message: message || ('update ' + path),
@@ -1592,20 +1729,47 @@
         var repoFile = res[0], pkgFile = res[1];
         state.repo = repoFile ? JSON.parse(repoFile.text) : {};
         state.repoSha = repoFile ? repoFile.sha : null;
+        state.categories = normalizeCats(state.repo.categories);
         state.packages = pkgFile ? JSON.parse(pkgFile.text) : {};
         state.packagesSha = pkgFile ? pkgFile.sha : null;
         fillRepoForm();
+        renderCatList();
+        fillUploadCats();
       });
   }
 
   function loadDebs() {
-    return api('GET', '/contents/debs?ref=' + encodeURIComponent(state.cfg.branch))
-      .then(function (arr) {
-        state.debs = (arr || []).filter(function (f) {
-          return f.type === 'file' && /\.deb$/i.test(f.name);
-        }).map(function (f) {
-          return { name: f.name, size: f.size, sha: f.sha, path: f.path };
+    var base = 'debs';
+    return api('GET', '/contents/' + base + '?ref=' + encodeURIComponent(state.cfg.branch))
+      .then(function (items) {
+        var files = [], dirs = [];
+        (items || []).forEach(function (f) {
+          if (f.type === 'file' && /\.deb$/i.test(f.name)) {
+            files.push({ name: f.name, size: f.size, sha: f.sha, path: f.path, dir: '' });
+          } else if (f.type === 'dir' && !/^[._]/.test(f.name)) {
+            dirs.push(f.name);
+          }
         });
+        if (!dirs.length) return files;
+        return Promise.all(dirs.map(function (d) {
+          return api('GET', '/contents/' + base + '/' + encodeURIComponent(d) +
+                     '?ref=' + encodeURIComponent(state.cfg.branch))
+            .then(function (sub) {
+              return (sub || []).filter(function (f) {
+                return f.type === 'file' && /\.deb$/i.test(f.name);
+              }).map(function (f) {
+                return { name: f.name, size: f.size, sha: f.sha, path: f.path,
+                         dir: slugifyCat(d) || d };
+              });
+            })
+            .catch(function () { return []; });
+        })).then(function (groups) {
+          groups.forEach(function (g) { files = files.concat(g); });
+          return files;
+        });
+      })
+      .then(function (all) {
+        state.debs = all;
       });
   }
 
@@ -1677,6 +1841,8 @@
   function pkgRowHtml(e, withActions) {
     var ico = iconUrlOf(e);
     var tags = [];
+    var catSlug = e.deb.dir || catSlugOf(e.deb.path);
+    if (catSlug) tags.push('<span class="tag">' + esc(catNameOf(catSlug)) + '</span>');
     if (e.version) tags.push('<span class="tag tag-ver">v' + esc(e.version) + '</span>');
     if (e.meta.featured) tags.push('<span class="tag tag-feat">置顶</span>');
     if (e.meta.hidden) tags.push('<span class="tag tag-hide">隐藏</span>');
@@ -1835,7 +2001,11 @@
       fld('版本覆盖', 'fVersion', m.version || '', { ph: entry.version || '使用 deb 自带版本' }) +
       fld('摘要', 'fSummary', m.summary || '', { ph: entry.summary || '列表中显示的一句话' }) +
       fld('详细描述', 'fDescription', m.description || '', { area: true, rows: 4 }) +
-      fld('分类', 'fSection', m.section || '', { ph: 'Tweaks' }) +
+      '<div class="row row-form"><div class="row-label">分类</div>' +
+        '<div class="row-ctrl"><select id="fCategory">' +
+          catOptionsHtml(entry.deb.dir || catSlugOf(entry.deb.path)) +
+        '</select><div class="row-hint">切换分类会把 deb 文件移动到对应的 debs/子目录</div></div></div>' +
+      fld('Section 覆盖', 'fSection', m.section || '', { ph: '留空则使用分类名称' }) +
       fld('作者', 'fAuthor', m.author || '', { ph: 'YourName' }) +
       fld('图标', 'fIcon', m.icon || '', { ph: 'icons/foo.png', hint: '相对仓库路径或完整 URL' }) +
       fld('依赖', 'fDepends', m.depends || '', { ph: 'mobilesubstrate' }) +
@@ -1860,6 +2030,9 @@
     var entry = state.editing;
     if (!entry) return;
     var key = entry.identifier || entry.deb.name;
+
+    var curCat = entry.deb.dir || catSlugOf(entry.deb.path);
+    var newCat = $('fCategory') ? String($('fCategory').value || '') : curCat;
 
     var data = {};
     function take(id, field, isArray) {
@@ -1886,16 +2059,29 @@
     if ($('fFeatured').checked) data.featured = true;
     if ($('fHidden').checked) data.hidden = true;
 
-    if (Object.keys(data).length) state.packages[key] = data;
-    else delete state.packages[key];
-    if (entry.key && entry.key !== key) delete state.packages[entry.key];
+    // 移动分类后，如果 Section 覆盖值等于旧分类名，会让新分类失效，直接清掉
+    if (newCat !== curCat && data.section && data.section === catNameOf(curCat)) {
+      delete data.section;
+    }
 
     var btn = $('modalSave');
     btn.disabled = true;
     btn.textContent = '提交中…';
 
-    commitPackages('update metadata: ' + key).then(function () {
-      toast('已提交，Actions 将自动重建源', 'ok');
+    var moving = newCat !== curCat;
+    var chain = moving ? moveDeb(entry, newCat) : Promise.resolve(entry.deb.path);
+
+    chain.then(function () {
+      if (Object.keys(data).length) state.packages[key] = data;
+      else delete state.packages[key];
+      if (entry.key && entry.key !== key) delete state.packages[entry.key];
+      return commitPackages('update metadata: ' + key);
+    }).then(function () {
+      if (moving) {
+        toast(newCat ? '已移动到「' + catNameOf(newCat) + '」并提交' : '已移动到根目录并提交', 'ok');
+      } else {
+        toast('已提交，Actions 将自动重建源', 'ok');
+      }
       closeEditor();
       return refreshAll(true);
     }).catch(function (err) {
@@ -1940,6 +2126,9 @@
     if (!list.length) { toast('请选择 .deb 文件', 'warn'); return; }
     if (!state.cfg.token) { toast('请先在设置里连接仓库', 'warn'); go('settings'); return; }
 
+    var slug = ($('upCat') && $('upCat').value) || '';
+    var dir = slug ? 'debs/' + slug + '/' : 'debs/';
+
     var idx = 0;
     function next() {
       if (idx >= list.length) {
@@ -1955,8 +2144,8 @@
       }).catch(function () {}).then(function () {
         return fileToB64(file);
       }).then(function (b64) {
-        return getFile('debs/' + file.name).then(function (existing) {
-          return putFile('debs/' + file.name, b64, 'upload: ' + file.name,
+        return getFile(dir + file.name).then(function (existing) {
+          return putFile(dir + file.name, b64, 'upload: ' + dir + file.name,
             existing ? existing.sha : null, true);
         });
       }).then(next).catch(function (err) {
@@ -1965,6 +2154,215 @@
       });
     }
     next();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 分类管理                                                            */
+  /* ------------------------------------------------------------------ */
+  function saveCategories(message) {
+    var list = allCategories().map(function (c, i) {
+      return { slug: c.slug, name: c.name, order: i + 1 };
+    });
+    var next = Object.assign({}, state.repo, { categories: list });
+    return putFile('config/repo.json', JSON.stringify(next, null, 2) + '\n',
+                   message || 'update categories', state.repoSha)
+      .then(function (res) {
+        state.repo = next;
+        state.categories = normalizeCats(list);
+        if (res && res.content) state.repoSha = res.content.sha;
+        renderCatList();
+        fillUploadCats();
+      });
+  }
+
+  function listCatCounts() {
+    var counts = {};
+    (state.debs || []).forEach(function (deb) {
+      var s = deb.dir || catSlugOf(deb.path);
+      counts[s || ''] = (counts[s || ''] || 0) + 1;
+    });
+    return counts;
+  }
+
+  function renderCatList() {
+    var host = $('catList');
+    if (!host) return;
+    var cats = allCategories();
+    var counts = listCatCounts();
+
+    if ($('navCatCount')) $('navCatCount').textContent = cats.length;
+
+    if (!cats.length) {
+      host.innerHTML = '<div class="empty"><svg class="i"><use href="#i-folder"/></svg>' +
+        '还没有分类。用上面的表单建一个，或直接在 debs/ 下新建子目录</div>';
+      return;
+    }
+
+    host.innerHTML = cats.map(function (c, i) {
+      var n = counts[c.slug] || 0;
+      return '<div class="row pkg-row" data-slug="' + esc(c.slug) + '">' +
+        '<div class="pkg-ico" style="display:flex;align-items:center;justify-content:center;color:var(--accent)">' +
+          '<svg class="i"><use href="#i-folder"/></svg></div>' +
+        '<div class="pkg-main">' +
+          '<div class="pkg-title"><span class="name">' + esc(c.name) + '</span>' +
+            '<span class="tag tag-ver">debs/' + esc(c.slug) + '/</span></div>' +
+          '<div class="pkg-sub">' + n + ' 个包' + (n ? '' : ' · 空目录') + '</div>' +
+        '</div>' +
+        '<div class="pkg-side">' +
+          '<button class="btn btn-sm" data-act="rename" title="重命名"><svg class="i"><use href="#i-edit"/></svg></button>' +
+          '<button class="btn btn-sm" data-act="up" title="上移"' + (i === 0 ? ' disabled' : '') + '><svg class="i"><use href="#i-up"/></svg></button>' +
+          '<button class="btn btn-sm" data-act="down" title="下移"' + (i === cats.length - 1 ? ' disabled' : '') + '><svg class="i"><use href="#i-down"/></svg></button>' +
+          '<button class="btn btn-sm btn-danger" data-act="del" title="删除"><svg class="i"><use href="#i-trash"/></svg></button>' +
+        '</div>' +
+      '</div>';
+    }).join('');
+
+    Array.prototype.forEach.call(host.querySelectorAll('button[data-act]'), function (btn) {
+      btn.addEventListener('click', function () {
+        var row = btn.closest('.pkg-row');
+        if (!row) return;
+        var slug = row.getAttribute('data-slug');
+        var act = btn.getAttribute('data-act');
+        if (act === 'rename') renameCategory(slug);
+        else if (act === 'up') shiftCategory(slug, -1);
+        else if (act === 'down') shiftCategory(slug, 1);
+        else if (act === 'del') deleteCategory(slug);
+      });
+    });
+  }
+
+  function fillUploadCats() {
+    var sel = $('upCat');
+    if (!sel) return;
+    var cur = sel.value;
+    var html = '<option value="">暂不分类（debs/ 根目录）</option>';
+    allCategories().forEach(function (c) {
+      html += '<option value="' + esc(c.slug) + '">' + esc(c.name) +
+              '（debs/' + esc(c.slug) + '/）</option>';
+    });
+    sel.innerHTML = html;
+    if (cur) {
+      Array.prototype.forEach.call(sel.options, function (opt) {
+        if (opt.value === cur) sel.value = cur;
+      });
+    }
+  }
+
+  function catOptionsHtml(selected) {
+    var html = '<option value="">暂不分类（debs/ 根目录）</option>';
+    var found = false;
+    allCategories().forEach(function (c) {
+      if (c.slug === selected) found = true;
+      html += '<option value="' + esc(c.slug) + '"' + (c.slug === selected ? ' selected' : '') +
+              '>' + esc(c.name) + '（debs/' + esc(c.slug) + '/）</option>';
+    });
+    if (selected && !found) {
+      html += '<option value="' + esc(selected) + '" selected>' + esc(selected) + '</option>';
+    }
+    return html;
+  }
+
+  function addCategory() {
+    var name = ($('catName').value || '').trim();
+    var rawSlug = ($('catSlug').value || '').trim();
+    var slug = slugifyCat(rawSlug || name);
+
+    if (!slug) {
+      setStatus('catStatus', '目录名要用英文小写字母、数字或短横线，例如 tweaks', 'bad');
+      return;
+    }
+    var exists = allCategories().some(function (c) { return c.slug === slug; });
+    if (exists) {
+      setStatus('catStatus', '分类「' + slug + '」已经存在', 'bad');
+      return;
+    }
+
+    var next = allCategories();
+    next.push({ slug: slug, name: name || prettifyCat(slug), order: next.length + 1 });
+    state.categories = normalizeCats(next);
+
+    setStatus('catStatus', '正在保存…', '');
+    saveCategories('add category: ' + slug).then(function () {
+      $('catName').value = '';
+      $('catSlug').value = '';
+      setStatus('catStatus', '已创建「' + catNameOf(slug) + '」，上传插件时可直接选它', 'ok');
+      toast('已创建分类 ' + catNameOf(slug), 'ok');
+    }).catch(function (err) {
+      setStatus('catStatus', '创建失败：' + err.message, 'bad');
+    });
+  }
+
+  function renameCategory(slug) {
+    var cur = catNameOf(slug);
+    var name = prompt('分类显示名称（Cydia 里看到的 Section）\n目录仍然是 debs/' + slug + '/', cur);
+    if (name === null) return;
+    name = name.trim();
+    if (!name) { toast('名称不能为空', 'warn'); return; }
+    if (name === cur) return;
+
+    state.categories = allCategories().map(function (c) {
+      return c.slug === slug ? { slug: c.slug, name: name, order: c.order } : c;
+    });
+    saveCategories('rename category: ' + slug + ' -> ' + name).then(function () {
+      toast('已重命名为「' + name + '」', 'ok');
+    }).catch(function (err) {
+      toast('重命名失败：' + err.message, 'bad');
+    });
+  }
+
+  function shiftCategory(slug, delta) {
+    var cats = allCategories();
+    var i = -1;
+    cats.forEach(function (c, k) { if (c.slug === slug) i = k; });
+    var j = i + delta;
+    if (i < 0 || j < 0 || j >= cats.length) return;
+
+    var tmp = cats[i]; cats[i] = cats[j]; cats[j] = tmp;
+    state.categories = cats.map(function (c, k) {
+      return { slug: c.slug, name: c.name, order: k + 1 };
+    });
+    saveCategories('reorder categories').then(function () {
+      toast('已调整顺序', 'ok');
+    }).catch(function (err) {
+      toast('排序失败：' + err.message, 'bad');
+    });
+  }
+
+  function deleteCategory(slug) {
+    var n = listCatCounts()[slug] || 0;
+    if (n) {
+      toast('「' + catNameOf(slug) + '」里还有 ' + n + ' 个插件，请先移动到其他分类', 'warn');
+      return;
+    }
+    if (!confirm('确定删除分类「' + catNameOf(slug) + '」吗？\n\n对应的空目录 debs/' + slug + '/ 也会消失。')) return;
+
+    state.categories = allCategories().filter(function (c) { return c.slug !== slug; })
+      .map(function (c, i) { return { slug: c.slug, name: c.name, order: i + 1 }; });
+    saveCategories('delete category: ' + slug).then(function () {
+      toast('已删除分类', 'ok');
+    }).catch(function (err) {
+      toast('删除失败：' + err.message, 'bad');
+    });
+  }
+
+  /* 把 deb 移动到另一个分类目录：先写入新路径，再删除旧文件 */
+  function moveDeb(entry, slug) {
+    var src = entry.deb.path;
+    var target = 'debs/' + (slug ? slug + '/' : '') + entry.deb.name;
+    if (target === src) return Promise.resolve(target);
+
+    return api('GET', '/contents/' + encPath(src) + '?ref=' + encodeURIComponent(state.cfg.branch))
+      .then(function (data) {
+        if (!data || !data.content) throw new Error('读取原始 deb 失败');
+        var b64 = String(data.content).replace(/\s+/g, '');
+        return getFileMeta(target).then(function (existing) {
+          if (existing) throw new Error('目标位置已有同名文件：' + target);
+          return putFile(target, b64, 'move: ' + src + ' -> ' + target, null, true);
+        }).then(function () {
+          return delFile(src, data.sha, 'move away: ' + src);
+        });
+      })
+      .then(function () { return target; });
   }
 
   /* ------------------------------------------------------------------ */
@@ -2313,6 +2711,8 @@
     renderPkgList();
     renderRecent();
     renderDepList();
+    renderCatList();
+    fillUploadCats();
     renderDashboard();
     updatePublishInfo();
   }
@@ -2407,6 +2807,20 @@
 
     $('btnSaveRepo').addEventListener('click', function () {
       saveRepoForm().catch(function () {});
+    });
+    $('btnAddCat').addEventListener('click', addCategory);
+    $('catSlug').addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); addCategory(); }
+    });
+    // 填目录名时如果名称是英文，自动同步一份
+    $('catName').addEventListener('input', function () {
+      var slugEl = $('catSlug');
+      if (slugEl.dataset.touched) return;
+      var guess = slugifyCat($('catName').value);
+      if (guess) slugEl.value = guess;
+    });
+    $('catSlug').addEventListener('input', function () {
+      $('catSlug').dataset.touched = '1';
     });
     $('btnBindDomain').addEventListener('click', bindDomain);
     $('btnCheckDns').addEventListener('click', checkDns);

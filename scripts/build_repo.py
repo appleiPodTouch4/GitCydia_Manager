@@ -207,6 +207,79 @@ def pretty_name(identifier: str) -> str:
     return tail.replace("-", " ").replace("_", " ").title()
 
 
+def slugify_category(raw: str) -> str:
+    """目录名 / 分类名 → 安全的 slug（只用小写字母、数字、- 和 _）。"""
+    text = str(raw or "").strip().lower()
+    text = re.sub(r"\s+", "-", text)
+    text = re.sub(r"[^a-z0-9_-]", "", text)
+    text = re.sub(r"[-_]{2,}", "-", text).strip("-_")
+    return text
+
+
+def prettify_category(slug: str) -> str:
+    base = re.sub(r"[-_]+", " ", str(slug or "")).strip()
+    return base.title() if base else ""
+
+
+def dir_category(deb_path: Path, debs_root: Path) -> tuple[str, str]:
+    """从 debs/ 下的相对路径推出所属分类。
+
+    返回 (slug, 原始目录名)；直接放在 debs/ 根目录时返回 ("", "")。
+    以 . 或 _ 开头的目录（例如 _backup）不参与分类。
+    """
+    try:
+        parts = deb_path.relative_to(debs_root).parts
+    except ValueError:
+        return "", ""
+    if len(parts) < 2:
+        return "", ""
+    raw = parts[0]
+    if raw.startswith(".") or raw.startswith("_"):
+        return "", ""
+    # 规范化成 slug；中文等非 ASCII 目录名保留原名（面板端规则一致）
+    slug = slugify_category(raw) or raw
+    return slug, raw
+
+
+def load_categories(repo_cfg: dict) -> list[dict]:
+    """读取 config/repo.json 里的 categories 配置（可选）。"""
+    out: list[dict] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(repo_cfg.get("categories") or []):
+        if isinstance(item, str):
+            item = {"slug": item}
+        if not isinstance(item, dict):
+            continue
+        slug = slugify_category(item.get("slug") or item.get("id") or item.get("name"))
+        if not slug or slug in seen:
+            continue
+        seen.add(slug)
+        name = str(item.get("name") or "").strip() or prettify_category(slug)
+        try:
+            order = int(item.get("order", idx + 1))
+        except (TypeError, ValueError):
+            order = idx + 1
+        out.append({"slug": slug, "name": name, "order": order})
+    out.sort(key=lambda c: (c["order"], c["slug"]))
+    return out
+
+
+def merge_categories(configured: list[dict], discovered: dict[str, str]) -> list[dict]:
+    """把配置里的分类和磁盘上发现的新目录合并。
+
+    discovered: {slug: 原始目录名}
+    """
+    by_slug = {c["slug"]: dict(c) for c in configured}
+    next_order = max([c["order"] for c in configured] or [0])
+    for slug, raw in discovered.items():
+        if slug in by_slug:
+            continue
+        next_order += 1
+        name = raw if not raw.isascii() else prettify_category(slug)
+        by_slug[slug] = {"slug": slug, "name": name, "order": next_order}
+    return sorted(by_slug.values(), key=lambda c: (c["order"], c["slug"]))
+
+
 def load_json(path: Path, default):
     if not path.exists():
         return default
@@ -276,13 +349,32 @@ def guess_base_url(repo_cfg: dict) -> str:
 # 构建流程
 # --------------------------------------------------------------------------
 
-def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> list[dict]:
+def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[list[dict], list[dict]]:
+    """扫描 debs/（含子目录），返回 (条目列表, 分类列表)。
+
+    子目录即分类：debs/tweaks/xxx.deb 归入 tweaks 分类，
+    分类的显示名取自 repo.json 的 categories，缺省时用目录名。
+    """
     debs_dir = ROOT / "debs"
     entries = []
 
-    deb_files = sorted(p for p in debs_dir.glob("*.deb") if p.is_file())
+    deb_files = sorted(p for p in debs_dir.rglob("*.deb") if p.is_file())
+
+    # 先扫一遍目录，确定分类清单
+    discovered: dict[str, str] = {}
+    for deb_path in deb_files:
+        slug, raw = dir_category(deb_path, debs_dir)
+        if slug and slug not in discovered:
+            discovered[slug] = raw
+            if not raw.isascii():
+                print(f"!! 分类目录 debs/{raw}/ 含非 ASCII 字符，建议改成英文小写（如 debs/misc/）",
+                      file=sys.stderr)
+    categories = merge_categories(load_categories(repo_cfg), discovered)
+    cat_names = {c["slug"]: c["name"] for c in categories}
+
     for deb_path in deb_files:
         rel_path = deb_path.relative_to(ROOT).as_posix()
+        cat_slug, _raw = dir_category(deb_path, debs_dir)
         try:
             control = parse_control(read_deb_control(deb_path))
         except Exception as exc:  # noqa: BLE001
@@ -316,8 +408,6 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> list[dic
             fields["Name"] = pretty_name(identifier)
         if override.get("version"):
             fields["Version"] = override["version"]
-        if override.get("section"):
-            fields["Section"] = override["section"]
         if override.get("author"):
             fields["Author"] = override["author"]
         if override.get("depends"):
@@ -326,6 +416,14 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> list[dic
             fields["Homepage"] = override["homepage"]
         if not fields.get("Maintainer"):
             fields["Maintainer"] = repo_cfg.get("maintainer", "unknown <unknown@example.com>")
+
+        # Section 优先级：显式覆盖 > 所在目录 > control 自带 > 源默认
+        if override.get("section"):
+            fields["Section"] = override["section"]
+        elif override.get("category") and slugify_category(override["category"]) in cat_names:
+            fields["Section"] = cat_names[slugify_category(override["category"])]
+        elif cat_slug:
+            fields["Section"] = cat_names.get(cat_slug) or prettify_category(cat_slug)
         if not fields.get("Section"):
             fields["Section"] = repo_cfg.get("section", "Tweaks")
 
@@ -358,6 +456,8 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> list[dic
             "screenshots": override.get("screenshots", []) or [],
             "changelog": override.get("changelog", ""),
             "section": fields.get("Section", "Tweaks"),
+            "category": cat_slug,
+            "categoryName": cat_names.get(cat_slug) or fields.get("Section", ""),
             "author": fields.get("Author") or fields.get("Maintainer", ""),
             "architecture": fields.get("Architecture", "iphoneos-arm"),
             "size": len(blob),
@@ -372,7 +472,8 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> list[dic
         })
 
     entries.sort(key=lambda item: (not item["featured"], item["name"].lower()))
-    return entries
+    return entries, categories
+
 
 
 def build_packages_file(entries: list[dict]) -> str:
@@ -494,7 +595,8 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
 """
 
 
-def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: str, accent: str) -> str:
+def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: str,
+                 accent: str, categories: list[dict] | None = None) -> str:
     esc = html.escape
     repo_url = base_url.rstrip("/")
     encoded = repo_url.replace("://", "%3A%2F%2F").replace("/", "%2F")
@@ -516,7 +618,7 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         search_blob = esc(" ".join([item["name"], item["identifier"], summary,
                                     item["section"], item["author"]]).lower())
         cards.append(f"""
-      <li class="pkg" data-s="{search_blob}">
+      <li class="pkg" data-s="{search_blob}" data-cat="{esc(item['section'])}">
         <div class="pkg-ico">{icon_html}</div>
         <div class="pkg-body">
           <div class="pkg-top">
@@ -532,6 +634,28 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         </a>
       </li>""")
 
+    # 分类筛选条：按配置顺序排，未配置的分类排在后面按名称排
+    counts: dict[str, int] = {}
+    for item in entries:
+        counts[item["section"]] = counts.get(item["section"], 0) + 1
+    order_hint: dict[str, int] = {}
+    for idx, cat in enumerate(categories or []):
+        order_hint.setdefault(cat["name"], idx)
+    grouped = sorted(counts.items(), key=lambda kv: (order_hint.get(kv[0], 9999), kv[0].lower()))
+
+    chips_html = ""
+    if len(grouped) > 1:
+        chips = [
+            f'<button type="button" class="chip active" data-cat="" onclick="pickCat(this)">'
+            f'全部<b>{len(entries)}</b></button>'
+        ]
+        for name, count in grouped:
+            chips.append(
+                f'<button type="button" class="chip" data-cat="{esc(name)}" onclick="pickCat(this)">'
+                f'{esc(name)}<b>{count}</b></button>'
+            )
+        chips_html = '<div class="chips" id="chips">' + "".join(chips) + "</div>"
+
     update_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
 
     links_html = "".join(
@@ -545,6 +669,8 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         "{{REPO_URL}}": esc(repo_url),
         "{{ACCENT}}": accent,
         "{{PACKAGE_COUNT}}": str(len(entries)),
+        "{{CATEGORY_COUNT}}": str(len(grouped)),
+        "{{CHIPS}}": chips_html,
         "{{UPDATED}}": update_time,
         "{{CARDS}}": "".join(cards) if cards else
                      '<div class="empty">这个源里还没有插件。<br>使用本地管理面板上传第一个 .deb 吧。</div>',
@@ -589,8 +715,14 @@ def main() -> int:
         shutil.rmtree(public)
     public.mkdir(parents=True)
 
-    entries = collect_packages(repo_cfg, overrides, base_url)
-    print(f"== 发现 {len(entries)} 个插件包")
+    entries, categories = collect_packages(repo_cfg, overrides, base_url)
+    print(f"== 发现 {len(entries)} 个插件包，{len(categories)} 个分类")
+    for cat in categories:
+        n = sum(1 for e in entries if e["category"] == cat["slug"])
+        print(f"   · {cat['name']:<18} debs/{cat['slug']}/  {n} 个")
+    loose = sum(1 for e in entries if not e["category"])
+    if loose:
+        print(f"   · （未分类）           debs/            {loose} 个")
 
     # 复制 deb
     for item in entries:
@@ -632,7 +764,7 @@ def main() -> int:
 
     # 主页
     (public / "index.html").write_text(
-        render_index(template, repo_cfg, entries, base_url, repo_cfg.get("accent", "#4dd0e1")),
+        render_index(template, repo_cfg, entries, base_url, repo_cfg.get("accent", "#4dd0e1"), categories),
         encoding="utf-8")
 
     # 给管理面板/外部工具用的数据快照
@@ -640,6 +772,10 @@ def main() -> int:
         "repo": {k: v for k, v in repo_cfg.items() if k != "baseUrl"},
         "baseUrl": base_url,
         "updated": datetime.now(timezone.utc).isoformat(),
+        "categories": [
+            dict(c, count=sum(1 for e in entries if e["category"] == c["slug"]))
+            for c in categories
+        ],
         "packages": [
             {k: v for k, v in item.items() if k != "fields"} for item in entries
         ],

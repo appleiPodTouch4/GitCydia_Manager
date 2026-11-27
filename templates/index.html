@@ -109,6 +109,26 @@
   }
   .hint { color: #6e6e73; font-size: 11.5px; margin: 10px 0 0; line-height: 1.5; }
 
+  /* ---------- 分类筛选 ---------- */
+  .chips {
+    margin: 16px -16px 0; padding: 0 16px;
+    white-space: nowrap; overflow-x: auto; overflow-y: hidden;
+    -webkit-overflow-scrolling: touch;
+  }
+  .chip {
+    display: inline-block; margin-right: 7px; padding: 6px 12px;
+    border-radius: 16px; border: 1px solid rgba(255,255,255,0.10);
+    background: rgba(120,120,128,0.14); color: #98989d;
+    font-size: 12.5px; font-family: inherit; line-height: 1.4;
+    cursor: pointer; -webkit-appearance: none; outline: none;
+  }
+  .chip b {
+    margin-left: 5px; font-weight: 600; font-size: 11px;
+    color: #6e6e73; font-family: inherit;
+  }
+  .chip.active { background: {{ACCENT}}; border-color: transparent; color: #fff; }
+  .chip.active b { color: rgba(255,255,255,0.82); }
+
   /* ---------- 搜索 ---------- */
   .search { position: relative; margin: 18px 0 12px; }
   .search svg {
@@ -214,6 +234,12 @@
   html[data-theme="light"] .pkg-meta { color: #86868b; }
   html[data-theme="light"] .pkg-go { color: #c7c7cc; }
   html[data-theme="light"] .empty { color: #86868b; }
+  html[data-theme="light"] .chip {
+    background: rgba(120,120,128,0.10); border-color: rgba(0,0,0,0.06); color: #6e6e73;
+  }
+  html[data-theme="light"] .chip b { color: #86868b; }
+  html[data-theme="light"] .chip.active { background: {{ACCENT}}; border-color: transparent; color: #fff; }
+  html[data-theme="light"] .chip.active b { color: rgba(255,255,255,0.85); }
   html[data-theme="light"] .foot { color: #86868b; }
   html[data-theme="light"] .foot a { color: #6e6e73; }
 
@@ -237,7 +263,7 @@
     <div class="hero-ico"><img src="{{ICON_URL}}" alt="" onerror="this.style.display='none'"></div>
     <h1>{{REPO_NAME}}</h1>
     <p class="tagline">{{REPO_DESC}}</p>
-    <div class="stats"><b>{{PACKAGE_COUNT}}</b> 个插件<span class="dot">·</span>更新于 {{UPDATED}}</div>
+    <div class="stats"><b>{{PACKAGE_COUNT}}</b> 个插件<span class="dot">·</span><b>{{CATEGORY_COUNT}}</b> 个分类<span class="dot">·</span>更新于 {{UPDATED}}</div>
   </div>
 
   <div class="card">
@@ -254,12 +280,15 @@
     <p class="hint">在 iPhone / iPad 上点击对应按钮，即可自动把本源添加到 Cydia、Sileo 或 Zebra。</p>
   </div>
 
+  {{CHIPS}}
+
   <div class="search">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.4"/><path d="M15.6 15.6L20 20"/></svg>
     <input id="q" type="text" placeholder="搜索插件" onkeyup="filterList()" onchange="filterList()">
   </div>
 
   <ul class="list" id="list">{{CARDS}}</ul>
+  <div class="empty" id="noRes" style="display:none">这个分类下没有匹配的插件</div>
 
   <div class="foot">
     {{REPO_NAME}} · 由 {{MAINTAINER}} 维护<br>
@@ -269,14 +298,34 @@
 </div>
 
 <script>
+var activeCat = '';
+
+function pickCat(btn) {
+  var chips = document.getElementById('chips');
+  if (!chips) return;
+  var all = chips.getElementsByTagName('button');
+  for (var i = 0; i < all.length; i++) all[i].className = 'chip';
+  btn.className = 'chip active';
+  activeCat = btn.getAttribute('data-cat') || '';
+  filterList();
+}
+
 function filterList() {
-  var q = document.getElementById('q').value.toLowerCase();
+  var q = (document.getElementById('q').value || '').toLowerCase();
   var items = document.getElementById('list').getElementsByTagName('li');
+  var shown = 0;
   for (var i = 0; i < items.length; i++) {
     var el = items[i];
     var blob = el.getAttribute('data-s') || '';
-    el.style.display = (q === '' || blob.indexOf(q) !== -1) ? '' : 'none';
+    var cat = el.getAttribute('data-cat') || '';
+    var okText = (q === '' || blob.indexOf(q) !== -1);
+    var okCat = (activeCat === '' || cat === activeCat);
+    var show = okText && okCat;
+    el.style.display = show ? '' : 'none';
+    if (show) shown++;
   }
+  var noRes = document.getElementById('noRes');
+  if (noRes) noRes.style.display = (items.length && !shown) ? 'block' : 'none';
 }
 
 function copyUrl(btn) {

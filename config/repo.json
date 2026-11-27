@@ -8,6 +8,7 @@
   "maintainer": "YourName <you@example.com>",
   "author": "YourName",
   "section": "Tweaks",
+  "categories": [],
   "architectures": [
     "iphoneos-arm",
     "iphoneos-arm64"
