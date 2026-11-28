@@ -18,6 +18,11 @@
       "slug": "uncategorized",
       "name": "未分类",
       "order": 2
+    },
+    {
+      "slug": "system_enhancements",
+      "name": "系统增强",
+      "order": 3
     }
   ],
   "architectures": [
