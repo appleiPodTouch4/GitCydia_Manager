@@ -46,6 +46,8 @@
 ├── templates/index.html   # 源主页模板
 ├── scripts/
 │   ├── build_repo.py      # 构建脚本：解析 deb → Packages / Release / 主页
+│   ├── manager_server.py  # 本地面板服务：打开 manager.html 并自动填入本机 Token
+│   ├── start_manager.command  # macOS 双击启动上面那个脚本
 │   └── make_icon.py       # 生成默认源图标（可选）
 ├── manager.html           # 本地管理面板（不会部署到 Pages）
 └── .github/workflows/build.yml
@@ -97,6 +99,50 @@ Token 只存在本机浏览器的 localStorage，不会发给任何第三方，�
 
 > 如果浏览器拦截了 `file://` 打开页面的请求，可以在该目录执行 `python3 -m http.server 8080`，
 > 然后访问 `http://localhost:8080/manager.html`。
+
+**想省掉手填 Token：**
+
+```bash
+python3 scripts/manager_server.py       # macOS 也可以双击 scripts/start_manager.command
+```
+
+它会在 `127.0.0.1:8787` 起一个只监听本机的小服务，把面板页面提供出来，并尝试从
+`GITHUB_TOKEN` / `gh auth token` / git 凭据（系统钥匙串）/ `~/.config/gh/hosts.yml`
+依次取到本机已登录的 Token 自动填入。Token 只在内存里，不落盘、不外传。
+
+也可以手动拼地址：`manager.html#token=ghp_xxx&slug=owner/repo`，页面读完后会立刻把 hash 从地址栏抹掉。
+
+---
+
+## 多人协作：让别人也能提交插件
+
+分类、移动、上传全部走 GitHub API，所以**协作者不需要你的 Token**，他自己有账号就行。
+
+### 你（仓库所有者）要做的
+
+1. 仓库 **Settings → Collaborators → Add people**，输入对方 GitHub 用户名，权限选 **Write**
+   （面板设置页的「邀请协作者」按钮直接跳到这个页面）
+2. 对方收到邮件 / 通知后**必须点接受邀请**，否则他的 Token 依然只有只读权限
+3. 把 `manager.html`（或整个仓库）发给他，让他用自己的账号打开
+
+### 对方要做的
+
+1. 打开 `https://github.com/settings/tokens/new?scopes=repo,workflow`（面板「申请 Token」按钮就是这个链接），
+   生成一个 classic token，勾 `repo` + `workflow`
+2. 双击 `scripts/start_manager.command`（或 `python3 scripts/manager_server.py`）打开面板，
+   Token 会被自动填入；也可以手动填
+3. 面板右上角会显示 `owner/repo · 读写` —— 显示 **只读** 说明邀请还没被接受，或权限给的是 Read
+
+### 面板为此做的适配
+
+| 能力 | 说明 |
+|---|---|
+| 默认仓库 | `manager.html` 里的 `DEFAULT_SLUG` 常量，打开就填好，协作者不用记 `owner/repo` |
+| 权限识别 | 连接后读仓库的 `permissions.push`，右上角与设置页都标「读写 / 只读」，只读时上传、删除、提交、改设置都会被提前拦住并提示去接受邀请 |
+| 自动读 Token | 本机小服务 + `#token=` 两种方式，见上一节 |
+| 并发提交 | 两个人几乎同时点「提交」时，后一方会撞上 `422 not a fast forward`；面板会自动重读分支头再提交一次，并把对方已经搬走的文件跳过（状态行会写「跳过 N 项（远端已变化）」） |
+
+> 注意：GitHub 的 Contents API 有约 60 秒缓存，对方刚提交完你可能还看到旧列表，等一会儿或重连即可。
 
 ---
 

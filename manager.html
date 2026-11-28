@@ -1479,14 +1479,49 @@
                 <div class="row-label">Token</div>
                 <div class="row-ctrl">
                   <input type="password" id="cfgToken" placeholder="ghp_xxxxxxxxxxxxxxxx" autocomplete="off" spellcheck="false">
-                  <div class="row-hint">classic token，需要勾选 repo 与 workflow 权限</div>
+                  <div class="row-hint">每个人用自己的 Token，不要共用。classic token 勾 <code>repo</code> + <code>workflow</code></div>
                 </div>
               </div>
             </div>
             <div class="actions" style="margin-top:12px">
               <button class="btn btn-primary" id="btnConnect">连接并验证</button>
+              <button class="btn" id="btnLocalToken" title="从本机 gh CLI / git 钥匙串读取 Token">读取本机 Token</button>
             </div>
             <div class="status-line" id="connStatus"></div>
+          </div>
+
+          <div class="section">
+            <h2 class="section-title">协作者</h2>
+            <div class="list">
+              <div class="row">
+                <div class="row-ctrl">
+                  <div style="font-size:13px;margin-bottom:2px">让别人也能用这个面板提交插件</div>
+                  <div class="row-hint" style="margin:0">
+                    在 GitHub 把对方加为 <b>Collaborators（Write 权限）</b>，他打开同一个
+                    <code>manager.html</code>、填自己的 Token 就行，不需要也不应该用你的 Token
+                  </div>
+                </div>
+                <div class="fb-foot-actions">
+                  <a class="btn btn-sm" id="btnInvite" href="https://github.com" target="_blank" rel="noopener">邀请协作者</a>
+                  <a class="btn btn-sm" id="btnNewToken" href="https://github.com/settings/tokens/new" target="_blank" rel="noopener">申请 Token</a>
+                </div>
+              </div>
+              <div class="row">
+                <div class="row-ctrl">
+                  <div style="font-size:13px;margin-bottom:2px">当前账号权限</div>
+                  <div class="row-hint" style="margin:0" id="accessHint">连接后显示你是读写还是只读</div>
+                </div>
+                <div class="row-hint" id="accessRole" style="margin:0">—</div>
+              </div>
+            </div>
+            <div class="status-line" id="accessStatus"></div>
+            <div class="hint-box" style="margin-top:10px">
+              <ol>
+                <li>自动读取本机 Token 需要先启动 <code>scripts/manager_server.py</code>（双击 <code>scripts/start_manager.command</code>），页面从 <code>127.0.0.1</code> 打开时会自动填入</li>
+                <li>也可以手动打开面板后，在地址后面拼 <code>#token=你的token&amp;slug=owner/repo</code>，读取后会立刻从地址栏抹掉</li>
+                <li>多个人同时提交时，后提交的一方若撞上冲突，面板会自动重读远端再提交一次</li>
+              </ol>
+            </div>
           </div>
 
           <div class="section">
@@ -1600,6 +1635,13 @@
   var LS_THEME = 'gitcydia.theme';
   var LS_SIDEBAR = 'gitcydia.sidebar';
 
+  /* 默认仓库：协作者打开面板时自动填好，省得他手打 owner/repo */
+  var DEFAULT_SLUG = 'appleiPodTouch4/GitCydia_Manager';
+
+  /* 本地小服务（scripts/manager_server.py）的 Token 接口。
+     同源优先；file:// 打开时退回到固定端口，服务端带了 CORS 头。 */
+  var LOCAL_TOKEN_PORTS = [8787];
+
   var state = {
     cfg: { slug: '', branch: 'main', token: '' },
     repo: null, repoSha: null,
@@ -1611,6 +1653,8 @@
     pendingDeletes: [],
     pendingAdds: [],
     staged: { moves: [], deletes: [] },
+    canWrite: null,
+    localToken: null,
     categories: [],
     online: null,
     parsed: {},
@@ -2566,6 +2610,7 @@
     var list = Array.prototype.slice.call(files).filter(function (f) { return /\.deb$/i.test(f.name); });
     if (!list.length) { toast('请选择 .deb 文件', 'warn'); return; }
     if (!state.cfg.token) { toast('请先在设置里连接仓库', 'warn'); go('settings'); return; }
+    if (!requireWrite('上传插件')) return;
 
     var sel = $('upCat');
     var slug = sel ? sel.value : DEFAULT_UPLOAD_CAT;
@@ -3295,6 +3340,7 @@
   }
 
   function deleteSelectedFiles(paths) {
+    if (!requireWrite('删除插件')) return;
     var list = (paths || []).filter(Boolean);
     if (!list.length) return;
     var names = list.map(function (p) { return p.split('/').pop(); });
@@ -3715,64 +3761,106 @@
   }
 
   function commitStaged() {
+    if (!requireWrite('提交更改')) return Promise.resolve();
     var moves = state.staged.moves.filter(function (m) { return m.from !== m.to; });
     var dels = state.staged.deletes.slice();
     if (!moves.length && !dels.length) { toast('没有待提交的更改', 'warn'); return Promise.resolve(); }
 
     var branch = state.cfg.branch;
-    var headSha = null, baseTree = null;
+    var skipped = [];
+
+    /* 一次 tree 提交写完所有移动/删除。
+       strict=false 用于「撞车重试」：源文件已被别人搬走/删掉的条目直接跳过，
+       不要因为一个过时条目让整批提交失败。 */
+    function commitOnce(strict) {
+      var headSha = null, baseTree = null;
+
+      return api('GET', '/git/ref/heads/' + branch)
+        .then(function (ref) {
+          if (!ref || !ref.object) throw new Error('读不到分支 ' + branch + ' 的最新提交');
+          headSha = ref.object.sha;
+          return api('GET', '/git/commits/' + headSha);
+        })
+        .then(function (commit) {
+          baseTree = commit.tree.sha;
+          return api('GET', '/git/trees/' + baseTree + '?recursive=1');
+        })
+        .then(function (tree) {
+          var shaByPath = {};
+          (tree.tree || []).forEach(function (t) {
+            if (t.type === 'blob') shaByPath[t.path] = t.sha;
+          });
+
+          var ops = [];
+          moves.forEach(function (m) {
+            if (shaByPath[m.to]) {
+              if (strict) throw new Error('目标位置已有同名文件：' + m.to);
+              skipped.push(m.to);
+              return;
+            }
+            var sha = shaByPath[m.from];
+            if (!sha) {
+              if (strict) {
+                throw new Error('仓库里找不到这个文件了：' + m.from +
+                  '（可能被其他人移动或删除了，先刷新再试）');
+              }
+              skipped.push(m.from);
+              return;
+            }
+            ops.push({ path: m.from, mode: '100644', type: 'blob', sha: null });
+            ops.push({ path: m.to, mode: '100644', type: 'blob', sha: sha });
+          });
+          dels.forEach(function (p) {
+            if (!shaByPath[p]) {
+              if (strict) {
+                throw new Error('仓库里找不到这个文件了：' + p + '（可能已被其他人删除，先刷新再试）');
+              }
+              skipped.push(p);
+              return;
+            }
+            ops.push({ path: p, mode: '100644', type: 'blob', sha: null });
+          });
+          if (!ops.length) throw new Error('没有可提交的更改');
+
+          return api('POST', '/git/trees', { base_tree: baseTree, tree: ops })
+            .then(function (t) {
+              return api('POST', '/git/commits', {
+                message: stagedMessage(moves, dels), tree: t.sha, parents: [headSha]
+              });
+            })
+            .then(function (c) {
+              return api('PATCH', '/git/refs/heads/' + branch, { sha: c.sha, force: false });
+            });
+        });
+    }
+
     setStatus('catStatus', '正在提交 ' + (moves.length + dels.length) + ' 项更改…', '');
 
-    return api('GET', '/git/ref/heads/' + branch)
-      .then(function (ref) {
-        if (!ref || !ref.object) throw new Error('读不到分支 ' + branch + ' 的最新提交');
-        headSha = ref.object.sha;
-        return api('GET', '/git/commits/' + headSha);
-      })
-      .then(function (commit) {
-        baseTree = commit.tree.sha;
-        return api('GET', '/git/trees/' + baseTree + '?recursive=1');
-      })
-      .then(function (tree) {
-        var shaByPath = {};
-        (tree.tree || []).forEach(function (t) {
-          if (t.type === 'blob') shaByPath[t.path] = t.sha;
-        });
-
-        var ops = [];
-        moves.forEach(function (m) {
-          if (shaByPath[m.to]) throw new Error('目标位置已有同名文件：' + m.to);
-          var sha = shaByPath[m.from];
-          if (!sha) throw new Error('仓库里找不到这个文件了：' + m.from);
-          ops.push({ path: m.from, mode: '100644', type: 'blob', sha: null });
-          ops.push({ path: m.to, mode: '100644', type: 'blob', sha: sha });
-        });
-        dels.forEach(function (p) {
-          ops.push({ path: p, mode: '100644', type: 'blob', sha: null });
-        });
-        if (!ops.length) throw new Error('没有可提交的更改');
-
-        return api('POST', '/git/trees', { base_tree: baseTree, tree: ops })
-          .then(function (t) {
-            return api('POST', '/git/commits', {
-              message: stagedMessage(moves, dels), tree: t.sha, parents: [headSha]
-            });
-          })
-          .then(function (c) {
-            return api('PATCH', '/git/refs/heads/' + branch, { sha: c.sha, force: false });
-          });
+    return commitOnce(true)
+      .catch(function (err) {
+        var msg = String((err && err.message) || '');
+        /* 422 / not a fast forward：这几秒里别人也 push 了，重读一次分支头再提交 */
+        if (!/fast.?forward|422|conflict|409/i.test(msg)) throw err;
+        setStatus('catStatus', '远端刚有新提交，正在重读后重试…', '');
+        skipped = [];
+        return commitOnce(false);
       })
       .then(function () {
         /* 提交后列表缓存还没追上，先把改动记成补丁，界面不会回退 */
         moves.forEach(function (m) {
+          if (skipped.indexOf(m.to) >= 0 || skipped.indexOf(m.from) >= 0) return;
           state.pendingMoves.push({ src: m.from, target: m.to, dir: dirSlugOf(m.to) });
         });
-        dels.forEach(function (p) { state.pendingDeletes.push(p); });
+        dels.forEach(function (p) {
+          if (skipped.indexOf(p) >= 0) return;
+          state.pendingDeletes.push(p);
+        });
 
         state.staged = { moves: [], deletes: [] };
         updateStagedUI();
-        setStatus('catStatus', '已提交 ' + (moves.length + dels.length) + ' 项更改，等待 Actions 构建', 'ok');
-        toast('已提交 ' + (moves.length + dels.length) + ' 项更改', 'ok');
+        var note = skipped.length ? ('，跳过 ' + skipped.length + ' 项（远端已变化）') : '';
+        setStatus('catStatus', '已提交 ' + (moves.length + dels.length) + ' 项更改' + note + '，等待 Actions 构建', 'ok');
+        toast('已提交 ' + (moves.length + dels.length) + ' 项更改' + note, 'ok');
         return refreshAll(true);
       })
       .catch(function (err) {
@@ -3889,6 +3977,7 @@
 
   function saveRepoForm(opts) {
     opts = opts || {};
+    if (!requireWrite('修改仓库设置')) return Promise.reject(new Error('只读权限'));
 
     var rawDomain = $('repoDomain').value.trim();
     var domain = normalizeDomain(rawDomain);
@@ -4089,6 +4178,163 @@
     $('sbStatusText').textContent = text;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 本机 Token / 协作者                                                  */
+  /* ------------------------------------------------------------------ */
+
+  /* 带超时的 fetch：本机没起服务时 connection refused 很快，但某些浏览器
+     会卡很久，所以自己掐一个上限，探测不能拖住启动流程。 */
+  function fetchJsonTimeout(url, ms) {
+    return new Promise(function (resolve, reject) {
+      var done = false;
+      var timer = setTimeout(function () {
+        if (done) return;
+        done = true;
+        reject(new Error('timeout'));
+      }, ms || 1200);
+
+      function finish(fn, val) {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        fn(val);
+      }
+
+      fetch(url, { cache: 'no-store' }).then(function (res) {
+        if (!res.ok) { finish(reject, new Error('HTTP ' + res.status)); return; }
+        return res.json().then(function (d) { finish(resolve, d); },
+                               function (e) { finish(reject, e); });
+      }, function (e) { finish(reject, e); });
+    });
+  }
+
+  function localTokenUrls() {
+    var urls = [];
+    if (/^https?:$/.test(location.protocol)) urls.push('/api/local-token');
+    (LOCAL_TOKEN_PORTS || []).forEach(function (p) {
+      urls.push('http://127.0.0.1:' + p + '/api/local-token');
+    });
+    var seen = {};
+    return urls.filter(function (u) {
+      if (seen[u]) return false;
+      seen[u] = 1;
+      return true;
+    });
+  }
+
+  function askLocalToken() {
+    var urls = localTokenUrls();
+    var i = 0;
+    function next() {
+      if (i >= urls.length) return Promise.resolve(null);
+      var u = urls[i++];
+      return fetchJsonTimeout(u, 1200).then(function (d) {
+        if (d && d.token) return d;
+        return next();
+      }, function () { return next(); });
+    }
+    return next();
+  }
+
+  /* 把读到的 Token 填进表单。返回是否真的填了东西 */
+  function applyLocalToken(info) {
+    if (!info || !info.token) return false;
+    var filled = false;
+
+    if ($('cfgToken') && $('cfgToken').value.trim() !== info.token) {
+      $('cfgToken').value = info.token;
+      filled = true;
+    }
+    if (info.slug && $('cfgSlug') && !$('cfgSlug').value.trim()) {
+      $('cfgSlug').value = info.slug;
+      filled = true;
+    }
+    if ($('cfgBranch') && !$('cfgBranch').value.trim()) $('cfgBranch').value = 'main';
+
+    state.localToken = info;
+    if ($('accessHint')) {
+      $('accessHint').textContent = '已读取本机 Token' +
+        (info.login ? '（' + info.login + '）' : '') +
+        (info.source ? '，来源：' + info.source : '');
+    }
+    return filled;
+  }
+
+  /* 地址里带 #token=xxx&slug=owner/repo：读完立刻从地址栏抹掉，防截图/分享泄露 */
+  function readHashAuth() {
+    var raw = String(location.hash || '').replace(/^#/, '');
+    if (!raw) return false;
+    var out = {};
+    raw.split('&').forEach(function (kv) {
+      var i = kv.indexOf('=');
+      if (i < 0) return;
+      try {
+        out[decodeURIComponent(kv.slice(0, i))] = decodeURIComponent(kv.slice(i + 1));
+      } catch (e) {}
+    });
+
+    var hit = false;
+    if (out.token && $('cfgToken')) { $('cfgToken').value = out.token; hit = true; }
+    if (out.slug && $('cfgSlug')) { $('cfgSlug').value = out.slug; hit = true; }
+    if (out.branch && $('cfgBranch')) { $('cfgBranch').value = out.branch; hit = true; }
+
+    if (hit && history && history.replaceState) {
+      try { history.replaceState(null, '', location.pathname + location.search); } catch (e) {}
+    }
+    return hit;
+  }
+
+  function repoSlugNow() {
+    return String(($('cfgSlug') && $('cfgSlug').value.trim()) || state.cfg.slug || DEFAULT_SLUG || '');
+  }
+
+  function refreshCollabLinks() {
+    var slug = repoSlugNow();
+    if ($('btnInvite')) {
+      $('btnInvite').href = slug
+        ? 'https://github.com/' + slug + '/settings/access'
+        : 'https://github.com/settings/repositories';
+    }
+    if ($('btnNewToken')) {
+      $('btnNewToken').href = 'https://github.com/settings/tokens/new?scopes=repo,workflow&description=' +
+        encodeURIComponent('GitCydia Manager' + (slug ? ' - ' + slug : ''));
+    }
+  }
+
+  function paintAccess(repo) {
+    var perms = (repo && repo.permissions) || {};
+    var canWrite = !!(perms.push || perms.admin || perms.maintain);
+    state.canWrite = canWrite;
+
+    if ($('accessRole')) {
+      $('accessRole').textContent = canWrite ? '读写' : '只读';
+      $('accessRole').className = 'row-hint';
+      $('accessRole').style.color = canWrite ? 'var(--green)' : 'var(--red)';
+    }
+    if ($('accessStatus')) {
+      if (canWrite) {
+        setStatus('accessStatus', '', '');
+      } else {
+        setStatus('accessStatus',
+          '这个账号对 ' + repoSlugNow() + ' 只有只读权限。让管理员在 Settings → Collaborators 邀请你（Write），' +
+          '并到邮箱/通知里点接受邀请，然后重新连接。', 'bad');
+      }
+    }
+    return canWrite;
+  }
+
+  /* 只读账号点写操作时给一句人话，不要等 GitHub 返回 403 */
+  function requireWrite(action) {
+    if (state.canWrite === false) {
+      var msg = '当前账号是只读权限，不能' + action + '。请让管理员把你加为协作者（Write）';
+      toast(msg, 'bad');
+      if ($('catStatus')) setStatus('catStatus', msg, 'bad');
+      if ($('accessStatus')) setStatus('accessStatus', msg, 'bad');
+      return false;
+    }
+    return true;
+  }
+
   function connect(silent) {
     var slug = $('cfgSlug').value.trim()
       .replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/$/, '');
@@ -4111,14 +4357,21 @@
     setConn(null, '连接中…');
 
     return api('GET', '').then(function (repo) {
-      if (!repo) throw new Error('仓库不存在或无权访问');
-      setConn(true, repo.full_name);
-      setStatus('connStatus', '已连接：' + repo.full_name + '（默认分支 ' + repo.default_branch + '）', 'ok');
-      if (!silent) toast('连接成功', 'ok');
+      if (!repo) {
+        throw new Error('仓库不存在，或这个 Token 看不到它。如果是刚被邀请为协作者，先到邮箱/通知里接受邀请');
+      }
+      var canWrite = paintAccess(repo);
+      refreshCollabLinks();
+      setConn(true, repo.full_name + ' · ' + (canWrite ? '读写' : '只读'));
+      setStatus('connStatus', '已连接：' + repo.full_name + '（默认分支 ' + repo.default_branch + '）' +
+        (canWrite ? '' : ' — 只读账号，可以看但不能提交'), canWrite ? 'ok' : '');
+      if (!silent) toast(canWrite ? '连接成功' : '连接成功（只读权限）', canWrite ? 'ok' : 'warn');
       return refreshAll(true);
     }).catch(function (err) {
+      state.canWrite = null;
       setConn(false, '连接失败');
       setStatus('connStatus', err.message, 'bad');
+      if ($('accessRole')) { $('accessRole').textContent = '—'; $('accessRole').style.color = ''; }
       if (!silent) toast('连接失败：' + err.message, 'bad');
     });
   }
@@ -4214,10 +4467,44 @@
     }
 
     $('btnConnect').addEventListener('click', function () { connect(false); });
+
+    if ($('btnLocalToken')) {
+      $('btnLocalToken').addEventListener('click', function () {
+        var btn = this;
+        btn.disabled = true;
+        setStatus('connStatus', '正在读取本机 Token…', '');
+        askLocalToken().then(function (info) {
+          if (!info) {
+            setStatus('connStatus',
+              '没读到。请先双击 scripts/start_manager.command 启动本地服务，' +
+              '或在终端执行 gh auth login 后再试', 'bad');
+            return;
+          }
+          applyLocalToken(info);
+          setStatus('connStatus', '已读取本机 Token' +
+            (info.login ? '（' + info.login + '）' : '') +
+            (info.source ? '，来源：' + info.source : ''), 'ok');
+          if ($('cfgSlug').value.trim()) connect(true);
+        }).catch(function (err) {
+          setStatus('connStatus', '读取失败：' + err.message, 'bad');
+        }).then(function () { btn.disabled = false; });
+      });
+    }
+
+    if ($('cfgSlug')) {
+      $('cfgSlug').addEventListener('input', refreshCollabLinks);
+    }
     $('btnForget').addEventListener('click', function () {
       try { localStorage.removeItem(LS_KEY); } catch (e) {}
       state.cfg = { slug: '', branch: 'main', token: '' };
+      state.canWrite = null;
+      state.localToken = null;
       $('cfgToken').value = '';
+      $('cfgSlug').value = DEFAULT_SLUG || '';
+      if ($('accessRole')) { $('accessRole').textContent = '—'; $('accessRole').style.color = ''; }
+      if ($('accessHint')) $('accessHint').textContent = '连接后显示你是读写还是只读';
+      setStatus('accessStatus', '', '');
+      refreshCollabLinks();
       setConn(null, '未连接');
       setStatus('connStatus', '本地凭据已清除', '');
       $('pkgList').innerHTML = '<div class="empty"><svg class="i"><use href="#i-inbox"/></svg>连接仓库后点击「刷新」加载列表</div>';
@@ -4429,20 +4716,44 @@
       if (saved) state.cfg = Object.assign(state.cfg, JSON.parse(saved));
     } catch (e) {}
 
-    $('cfgSlug').value = state.cfg.slug || '';
+    $('cfgSlug').value = state.cfg.slug || DEFAULT_SLUG || '';
     $('cfgBranch').value = state.cfg.branch || 'main';
     $('cfgToken').value = state.cfg.token || '';
 
     applyTheme();
     bind();
+    refreshCollabLinks();
+
+    /* 地址里带 #token=… 的优先级高于本地保存 */
+    var fromHash = readHashAuth();
 
     if (state.cfg.slug && state.cfg.token) {
       setConn(null, '连接中…');
       $('cfgToken').value = state.cfg.token;
       connect(true);
-    } else {
-      setStatus('connStatus', '填写上方信息后点击「连接并验证」', '');
+      return;
     }
+
+    if (fromHash && $('cfgSlug').value.trim() && $('cfgToken').value.trim()) {
+      setConn(null, '连接中…');
+      connect(true);
+      return;
+    }
+
+    /* 没存过 Token：问一下本机的小服务（双击 scripts/start_manager.command 启动的那个） */
+    setStatus('connStatus', '正在尝试读取本机 Token…', '');
+    askLocalToken().then(function (info) {
+      if (info && applyLocalToken(info)) {
+        setStatus('connStatus', '已读取本机 Token' +
+          (info.login ? '（' + info.login + '）' : '') +
+          (info.source ? '，来源：' + info.source : ''), 'ok');
+        setConn(null, '连接中…');
+        connect(true);
+        return;
+      }
+      setStatus('connStatus',
+        '填写上方信息后点击「连接并验证」。想自动填入，双击 scripts/start_manager.command 打开面板', '');
+    });
   }
 
   document.addEventListener('DOMContentLoaded', init);
