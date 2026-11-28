@@ -10,9 +10,14 @@
   "section": "Tweaks",
   "categories": [
     {
+      "slug": "system_beauty",
+      "name": "系统美化",
+      "order": 1
+    },
+    {
       "slug": "uncategorized",
       "name": "未分类",
-      "order": 999
+      "order": 2
     }
   ],
   "architectures": [
