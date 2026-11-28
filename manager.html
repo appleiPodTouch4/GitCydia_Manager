@@ -1517,7 +1517,7 @@
             <div class="status-line" id="accessStatus"></div>
             <div class="hint-box" style="margin-top:10px">
               <ol>
-                <li>自动读取本机 Token 需要先启动 <code>scripts/manager_server.py</code>（双击 <code>scripts/start_manager.command</code>），页面从 <code>127.0.0.1</code> 打开时会自动填入</li>
+                <li>自动读取本机 Token 需要先启动 <code>scripts/manager_server.py</code>（双击根目录的 <code>start_manager.command</code>），页面从 <code>127.0.0.1</code> 打开时会自动填入</li>
                 <li>也可以手动打开面板后，在地址后面拼 <code>#token=你的token&amp;slug=owner/repo</code>，读取后会立刻从地址栏抹掉</li>
                 <li>多个人同时提交时，后提交的一方若撞上冲突，面板会自动重读远端再提交一次</li>
               </ol>
@@ -4490,7 +4490,7 @@
         askLocalToken().then(function (info) {
           if (!info) {
             setStatus('connStatus',
-              '没读到。请先双击 scripts/start_manager.command 启动本地服务，' +
+              '没读到。请先双击根目录的 start_manager.command 启动本地服务，' +
               '或在终端执行 gh auth login 后再试', 'bad');
             return;
           }
@@ -4754,7 +4754,7 @@
       return;
     }
 
-    /* 没存过 Token：问一下本机的小服务（双击 scripts/start_manager.command 启动的那个） */
+    /* 没存过 Token：问一下本机的小服务（双击根目录 start_manager.command 启动的那个） */
     setStatus('connStatus', '正在尝试读取本机 Token…', '');
     askLocalToken().then(function (info) {
       if (info && applyLocalToken(info)) {
@@ -4766,7 +4766,7 @@
         return;
       }
       setStatus('connStatus',
-        '填写上方信息后点击「连接并验证」。想自动填入，双击 scripts/start_manager.command 打开面板', '');
+        '填写上方信息后点击「连接并验证」。想自动填入，双击根目录的 start_manager.command 打开面板', '');
     });
   }
 

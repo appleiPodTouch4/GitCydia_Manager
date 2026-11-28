@@ -9,6 +9,8 @@ manager_server.py —— 本地打开管理面板，并把本机 GitHub Token �
     python3 scripts/manager_server.py          # 自动开浏览器
     python3 scripts/manager_server.py --no-open
 
+macOS 上直接双击仓库根目录的 start_manager.command 即可，等价于上面第一条。
+
 它会：
   1. 依次尝试从 环境变量 / gh CLI / git credential / macOS 钥匙串 / ~/.config/gh
      取到本机已登录的 GitHub Token；

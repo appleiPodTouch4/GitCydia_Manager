@@ -47,9 +47,9 @@
 ├── scripts/
 │   ├── build_repo.py      # 构建脚本：解析 deb → Packages / Release / 主页
 │   ├── manager_server.py  # 本地面板服务：打开 manager.html 并自动填入本机 Token
-│   ├── start_manager.command  # macOS 双击启动上面那个脚本
 │   └── make_icon.py       # 生成默认源图标（可选）
 ├── manager.html           # 本地管理面板（不会部署到 Pages）
+├── start_manager.command  # macOS 双击启动面板（内部调 scripts/manager_server.py）
 └── .github/workflows/build.yml
 ```
 
@@ -103,7 +103,7 @@ Token 只存在本机浏览器的 localStorage，不会发给任何第三方，�
 **想省掉手填 Token：**
 
 ```bash
-python3 scripts/manager_server.py       # macOS 也可以双击 scripts/start_manager.command
+python3 scripts/manager_server.py       # macOS 也可以直接双击根目录的 start_manager.command
 ```
 
 它会在 `127.0.0.1:8787` 起一个只监听本机的小服务，把面板页面提供出来，并尝试从
@@ -129,7 +129,7 @@ python3 scripts/manager_server.py       # macOS 也可以双击 scripts/start_ma
 
 1. 打开 `https://github.com/settings/tokens/new?scopes=repo,workflow`（面板「申请 Token」按钮就是这个链接），
    生成一个 classic token，勾 `repo` + `workflow`
-2. 双击 `scripts/start_manager.command`（或 `python3 scripts/manager_server.py`）打开面板，
+2. 双击根目录的 `start_manager.command`（或 `python3 scripts/manager_server.py`）打开面板，
    Token 会被自动填入；也可以手动填
 3. 面板右上角会显示 `owner/repo · 读写` —— 显示 **只读** 说明邀请还没被接受，或权限给的是 Read
 
