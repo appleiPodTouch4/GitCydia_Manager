@@ -107,7 +107,7 @@ Token 只存在本机浏览器的 localStorage，不会发给任何第三方，�
 | 页面 | 功能 |
 |---|---|
 | **概览** | 插件数量、最近构建状态、源地址，以及快捷入口 |
-| **插件管理** | 拖拽上传 `.deb`（可选目标分类）、搜索、编辑展示信息、移动分类、置顶 / 隐藏、删除 |
+| **插件管理** | 拖拽上传 `.deb`（可选目标分类）、按越狱环境筛选、搜索、编辑展示信息、移动分类、置顶 / 隐藏、删除 |
 | **分类管理** | 新建 / 重命名 / 调整顺序 / 删除分类，目录与 Cydia 的 Section 一一对应 |
 | **描述页** | 为单个插件编辑自定义详情页 HTML，可实时预览 |
 | **源设置** | 源名称、描述、作者、图标、主题色、友情链接、自定义域名（一键绑定 Pages + DNS 检查） |
@@ -205,6 +205,44 @@ debs/
 主页会自动生成分类筛选条：分类数量大于 1 时才显示，点一下只显示该分类的插件，和搜索框可以叠加使用。
 
 > 分类改名后记得重新触发一次构建，`Packages` 里的 `Section` 才会更新。
+
+---
+
+## 越狱环境识别（rootful / rootless / roothide）
+
+构建时会读每个 deb 的 `data.tar` 布局，判断它面向哪种越狱环境：
+
+| 环境 | 文件落盘位置 | 识别依据 |
+|---|---|---|
+| Rootful | 系统根目录 `/Library`、`/usr`、`/Applications` | 根级目录 + `Architecture: iphoneos-arm` |
+| Rootless | `/var/jb/...` | 路径以 `var/jb/` 开头 |
+| RootHide | 随机 jbroot（`/var/containers/Bundle/Application/.jbroot-xxx/`） | 包里出现 `.jbroot` 标记；或根级路径 + `arm64/arm64e` |
+| 未识别 | 纯元包，没有数据文件 | 没有路径可依据 |
+
+判定优先级：**`packages.json` 的 `jailbreak` 覆盖 > `data.tar` 路径 > 架构推断 > 未识别**。
+
+> roothide 为什么要看架构：roothide 把安装脚本的运行根设成 jbroot，所以**包里的路径和 rootful 长得一模一样**，只能靠 `.jbroot` 标记（二进制用 `@loader_path/.jbroot/...` 链接库）和 `iphoneos-arm64(e)` 架构区分。
+
+识别结果会体现在：
+
+- `Packages` 的 `Jailbreak: rootless`（非标准字段，apt / Cydia 会忽略，方便其他工具读取）
+- `repo-data.json` 每个包的 `jailbreak` 与 `jailbreakBy`（判定依据）
+- 源主页插件名后的彩色徽标，以及「全部环境 / Rootful / Rootless / RootHide」筛选条（多于一种环境时才出现，可与分类、搜索叠加）
+- 描述页的「环境」一行
+
+### 手动指定
+
+自动识别不适用时（纯元包，或想强制标注），写进 `config/packages.json`：
+
+```json
+{
+  "com.example.tweak": { "jailbreak": "rootless" }
+}
+```
+
+或在面板里编辑插件 → **越狱环境** 下拉框选好保存（写入同一个字段）。留在「自动识别」就是交给构建脚本判断。
+
+> 面板端只有在 `control.tar` 和 `data.tar` 都是 gzip 时才能本地识别；xz 压缩的包会先显示「未识别」，构建完成后点「同步线上」就会显示真实结果。
 
 ---
 

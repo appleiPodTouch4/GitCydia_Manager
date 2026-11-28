@@ -463,6 +463,10 @@
   .tag-hide { background: var(--fill); color: var(--text-3); }
   .tag-new { background: rgba(240, 140, 0, 0.14); color: var(--orange); }
   .tag-ok { background: rgba(40, 167, 69, 0.13); color: var(--green); }
+  .tag-jb-rootful { background: rgba(240, 140, 0, 0.15); color: var(--orange); }
+  .tag-jb-rootless { background: var(--accent-soft); color: var(--accent); }
+  .tag-jb-roothide { background: rgba(139, 92, 246, 0.15); color: var(--purple); }
+  .tag-jb-unknown { background: var(--fill); color: var(--text-3); }
 
   /* ---------- Toolbar in page ---------- */
   .list-toolbar {
@@ -470,6 +474,12 @@
     margin-bottom: 10px; flex-wrap: wrap;
   }
   .search { position: relative; flex: 1; min-width: 160px; max-width: 260px; }
+  .mini-select {
+    height: 30px; padding: 0 8px; border: none; border-radius: var(--r-md);
+    background: var(--fill); color: var(--text); font-size: 12.5px;
+    font-family: inherit; -webkit-appearance: none; appearance: none;
+    cursor: pointer; outline: none;
+  }
   .search .i {
     position: absolute; left: 9px; top: 50%; transform: translateY(-50%);
     width: 13px; height: 13px; color: var(--text-3); pointer-events: none;
@@ -1000,6 +1010,13 @@
               <svg class="i"><use href="#i-search"/></svg>
               <input type="text" id="pkgSearch" placeholder="搜索插件" autocomplete="off">
             </div>
+            <select class="mini-select" id="pkgJb" title="按越狱环境筛选">
+              <option value="">全部环境</option>
+              <option value="rootful">Rootful</option>
+              <option value="rootless">Rootless</option>
+              <option value="roothide">RootHide</option>
+              <option value="unknown">未识别</option>
+            </select>
             <div class="spacer"></div>
             <button class="btn btn-sm" id="btnSync">同步线上</button>
             <button class="btn btn-sm" id="btnReload">刷新</button>
@@ -1660,25 +1677,93 @@
     });
     return out;
   }
+  var ROOT_TOPS = { Library: 1, usr: 1, Applications: 1, System: 1, bin: 1, sbin: 1,
+                    etc: 1, private: 1, var: 1, Developer: 1 };
+  var JB_LABELS = { rootful: 'Rootful', rootless: 'Rootless', roothide: 'RootHide', unknown: '未识别' };
+  var JB_DESC = {
+    rootful: '装在系统根目录（iOS 14 及更早 / fakefs）',
+    rootless: '装在 /var/jb（iOS 15+ 主流）',
+    roothide: '装在随机 jbroot（反检测）',
+    unknown: '无法从 deb 判断，构建后可手动指定'
+  };
+
+  /* 扫 data.tar 的文件名，只记录判定标记（与 build_repo.py 的 scan_deb_layout 一致） */
+  function tarScan(bytes, layout) {
+    var off = 0;
+    while (off + 512 <= bytes.length) {
+      var name = cstr(bytes, off, 100);
+      if (!name) break;
+      var size = parseInt(cstr(bytes, off + 124, 12).trim(), 8) || 0;
+      var p = name.replace(/^\.\//, '');
+      if (p) {
+        layout.files++;
+        if (p.toLowerCase().indexOf('.jbroot') >= 0) layout.roothide = true;
+        if (p === 'var/jb' || p.indexOf('var/jb/') === 0) { layout.rootless = true; return layout; }
+        if (ROOT_TOPS[p.split('/')[0]]) layout.rootLevel = true;
+      }
+      off += 512 + Math.ceil(size / 512) * 512;
+    }
+    return layout;
+  }
+
+  /* 与 build_repo.py 的 detect_environment 保持一致 */
+  function detectEnv(control, layout) {
+    var declared = String(control.Jailbreak || '').trim().toLowerCase();
+    if (JB_LABELS[declared] && declared !== 'unknown') return { type: declared, by: 'declared' };
+    if (layout.roothide) return { type: 'roothide', by: 'path' };
+    if (layout.rootless) return { type: 'rootless', by: 'path' };
+    var arch = String(control.Architecture || '').trim().toLowerCase();
+    if (layout.rootLevel) {
+      if (arch === 'iphoneos-arm64' || arch === 'iphoneos-arm64e') return { type: 'roothide', by: 'arch' };
+      return { type: 'rootful', by: 'path' };
+    }
+    return { type: 'unknown', by: 'none' };
+  }
+
+  /* 解压 ar 成员：只支持 gzip 与未压缩，浏览器没有内置 xz */
+  function memberBytes(member) {
+    if (!member) return Promise.resolve(null);
+    var name = member.name;
+    if (name.indexOf('.gz') > 0) {
+      if (typeof DecompressionStream === 'undefined') return Promise.resolve(null);
+      var stream = new Blob([member.data]).stream().pipeThrough(new DecompressionStream('gzip'));
+      return new Response(stream).arrayBuffer().then(function (out) { return new Uint8Array(out); });
+    }
+    if (/\.(xz|bz2|zst)$/.test(name)) return Promise.resolve(null);
+    return Promise.resolve(member.data);
+  }
+
   function tryParseDeb(file) {
     return file.arrayBuffer().then(function (buf) {
       var bytes = new Uint8Array(buf);
       var members = parseAr(bytes);
-      var controlMember = null;
+      var controlMember = null, dataMember = null;
       for (var i = 0; i < members.length; i++) {
-        if (members[i].name.indexOf('control.tar') === 0) { controlMember = members[i]; break; }
+        if (!controlMember && members[i].name.indexOf('control.tar') === 0) controlMember = members[i];
+        if (!dataMember && members[i].name.indexOf('data.tar') === 0) dataMember = members[i];
       }
       if (!controlMember) throw new Error('没有 control.tar');
-      var name = controlMember.name, payload = controlMember.data;
-      if (name === 'control.tar') return payload;
-      if (name.indexOf('.gz') < 0) throw new Error('control 不是 gzip 压缩');
-      if (typeof DecompressionStream === 'undefined') throw new Error('浏览器不支持解压');
-      var stream = new Blob([payload]).stream().pipeThrough(new DecompressionStream('gzip'));
-      return new Response(stream).arrayBuffer().then(function (out) { return new Uint8Array(out); });
-    }).then(function (tarBytes) {
-      var controlBytes = tarFind(tarBytes, 'control');
-      if (!controlBytes) throw new Error('control 缺失');
-      return parseControlText(new TextDecoder('utf-8').decode(controlBytes));
+      var cname = controlMember.name;
+      if (cname !== 'control.tar' && cname.indexOf('.gz') < 0) throw new Error('control 不是 gzip 压缩');
+      if (cname !== 'control.tar' && typeof DecompressionStream === 'undefined') throw new Error('浏览器不支持解压');
+
+      return Promise.all([
+        memberBytes(controlMember),
+        memberBytes(dataMember).catch(function () { return null; })
+      ]).then(function (res) {
+        if (!res[0]) throw new Error('control 解压失败');
+        var controlBytes = tarFind(res[0], 'control');
+        if (!controlBytes) throw new Error('control 缺失');
+        var control = parseControlText(new TextDecoder('utf-8').decode(controlBytes));
+
+        var layout = { rootless: false, roothide: false, rootLevel: false, files: 0 };
+        if (res[1]) tarScan(res[1], layout);
+        var det = detectEnv(control, layout);
+        control.__jailbreak = det.type;
+        control.__jbBy = det.by;
+        control.__jbScanned = layout.files > 0;
+        return control;
+      });
     });
   }
 
@@ -1817,9 +1902,19 @@
       var summary = meta.summary || (online && online.summary) ||
                     (local && (local.Description || '').split('\n')[0]) || '';
 
+      var jb = meta.jailbreak || (online && online.jailbreak) ||
+               (local && local.__jailbreak) || 'unknown';
+      if (!JB_LABELS[jb]) jb = 'unknown';
+      var jbBy = meta.jailbreak ? 'override'
+        : (online && online.jailbreakBy) || (local && local.__jbBy) || 'none';
+      // data.tar 是 xz 时浏览器解不开，只能等构建判定
+      var jbNote = (!meta.jailbreak && jb === 'unknown' && local && local.__jbScanned === false)
+        ? ' · data.tar 为 xz 或为空，构建后自动判定' : '';
+
       return {
         deb: deb, key: key, meta: meta, online: online, local: local,
         identifier: identifier, name: name, version: version, summary: summary,
+        jailbreak: jb, jailbreakBy: jbBy, jailbreakNote: jbNote,
         pending: !online && !local
       };
     });
@@ -1843,6 +1938,10 @@
     var tags = [];
     var catSlug = e.deb.dir || catSlugOf(e.deb.path);
     if (catSlug) tags.push('<span class="tag">' + esc(catNameOf(catSlug)) + '</span>');
+    tags.push('<span class="tag tag-jb-' + esc(e.jailbreak) + '" title="' +
+      esc(JB_DESC[e.jailbreak] + (e.jailbreakBy === 'override' ? ' · 手动指定' : '') +
+          (e.jailbreakNote || '')) + '">' +
+      esc(JB_LABELS[e.jailbreak]) + '</span>');
     if (e.version) tags.push('<span class="tag tag-ver">v' + esc(e.version) + '</span>');
     if (e.meta.featured) tags.push('<span class="tag tag-feat">置顶</span>');
     if (e.meta.hidden) tags.push('<span class="tag tag-hide">隐藏</span>');
@@ -1872,10 +1971,12 @@
     var host = $('pkgList');
     var entries = buildEntries();
     var q = ($('pkgSearch').value || '').trim().toLowerCase();
+    var env = ($('pkgJb') && $('pkgJb').value) || '';
 
     $('navPkgCount').textContent = entries.length;
 
     var visible = entries.filter(function (e) {
+      if (env && e.jailbreak !== env) return false;
       if (!q) return true;
       return (e.name + ' ' + e.identifier + ' ' + e.summary).toLowerCase().indexOf(q) >= 0;
     });
@@ -1886,7 +1987,8 @@
       return;
     }
     if (!visible.length) {
-      host.innerHTML = '<div class="empty">没有匹配「' + esc(q) + '」的插件</div>';
+      host.innerHTML = '<div class="empty">' +
+        (q ? '没有匹配「' + esc(q) + '」的插件' : '这个环境下还没有插件') + '</div>';
       return;
     }
 
@@ -2005,6 +2107,11 @@
         '<div class="row-ctrl"><select id="fCategory">' +
           catOptionsHtml(entry.deb.dir || catSlugOf(entry.deb.path)) +
         '</select><div class="row-hint">切换分类会把 deb 文件移动到对应的 debs/子目录</div></div></div>' +
+      '<div class="row row-form"><div class="row-label">越狱环境</div>' +
+        '<div class="row-ctrl"><select id="fJailbreak">' + jbOptionsHtml(m.jailbreak || '') + '</select>' +
+        '<div class="row-hint">当前识别为 <b>' + esc(JB_LABELS[entry.jailbreak]) + '</b>（' +
+        esc(jbByText(entry.jailbreakBy)) + '）· ' + esc(JB_DESC[entry.jailbreak]) +
+        '；留在「自动识别」则由构建脚本按 deb 内容判断</div></div></div>' +
       fld('Section 覆盖', 'fSection', m.section || '', { ph: '留空则使用分类名称' }) +
       fld('作者', 'fAuthor', m.author || '', { ph: 'YourName' }) +
       fld('图标', 'fIcon', m.icon || '', { ph: 'icons/foo.png', hint: '相对仓库路径或完整 URL' }) +
@@ -2056,6 +2163,10 @@
     take('fDepends', 'depends');
     take('fScreenshots', 'screenshots', true);
     take('fChangelog', 'changelog');
+    if ($('fJailbreak')) {
+      var jbv = String($('fJailbreak').value || '');
+      if (jbv) data.jailbreak = jbv;
+    }
     if ($('fFeatured').checked) data.featured = true;
     if ($('fHidden').checked) data.hidden = true;
 
@@ -2141,6 +2252,10 @@
       setStatus('uploadStatus', '正在上传 ' + file.name + '（' + idx + '/' + list.length + '）…', '');
       tryParseDeb(file).then(function (ctrl) {
         state.parsed[file.name] = ctrl;
+        if (ctrl.__jailbreak && ctrl.__jailbreak !== 'unknown') {
+          setStatus('uploadStatus', '正在上传 ' + file.name + '（' + idx + '/' + list.length +
+            ' · ' + JB_LABELS[ctrl.__jailbreak] + '）…', '');
+        }
       }).catch(function () {}).then(function () {
         return fileToB64(file);
       }).then(function (b64) {
@@ -2246,6 +2361,20 @@
         if (opt.value === cur) sel.value = cur;
       });
     }
+  }
+
+  function jbOptionsHtml(selected) {
+    var html = '<option value="">自动识别</option>';
+    ['rootful', 'rootless', 'roothide'].forEach(function (k) {
+      html += '<option value="' + k + '"' + (k === selected ? ' selected' : '') + '>' +
+              JB_LABELS[k] + '</option>';
+    });
+    return html;
+  }
+
+  function jbByText(by) {
+    return ({ path: '按 deb 文件布局', arch: '按架构推断', declared: 'deb 内声明',
+              override: '手动指定', none: '无法判断' })[by] || '自动';
   }
 
   function catOptionsHtml(selected) {
@@ -2791,6 +2920,7 @@
       syncOnline(false).then(function () { renderAll(); });
     });
     $('pkgSearch').addEventListener('input', renderPkgList);
+    if ($('pkgJb')) $('pkgJb').addEventListener('change', renderPkgList);
 
     var dz = $('dropzone'), input = $('fileInput');
     dz.addEventListener('click', function () { input.click(); });

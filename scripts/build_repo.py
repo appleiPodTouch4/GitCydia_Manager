@@ -38,8 +38,31 @@ FIELD_ORDER = [
     "Maintainer", "Author", "Depends", "Pre-Depends", "Recommends", "Suggests",
     "Conflicts", "Replaces", "Provides", "Installed-Size", "Filename", "Size",
     "MD5sum", "SHA1", "SHA256", "Icon", "Depiction", "SileoDepiction",
-    "Tag", "Homepage", "Description",
+    "Jailbreak", "Tag", "Homepage", "Description",
 ]
+
+# 越狱环境。deb 数据文件的落盘位置决定归属，参考资料：
+#   rootful  → 文件直接写进 /（Library、usr、Applications…）
+#   rootless → 文件写在 /var/jb 下（iOS 15+ 的 /private/preboot 引导根）
+#   roothide → 文件写在随机 jbroot（/var/containers/Bundle/Application/.jbroot-xxx），
+#              deb 里的路径看着和 rootful 一样，靠 .jbroot 标记 + 架构区分
+JB_LABELS = {
+    "rootful": "Rootful",
+    "rootless": "Rootless",
+    "roothide": "RootHide",
+    "unknown": "未识别",
+}
+JB_DESC = {
+    "rootful": "装在系统根目录，iOS 14 及更早 / fakefs",
+    "rootless": "装在 /var/jb，iOS 15+ 主流方案",
+    "roothide": "装在随机 jbroot，反检测方案",
+    "unknown": "无法从 deb 判断，需手动指定",
+}
+# 会出现在根目录的顶层目录名，用来判断「是否直接装在系统根」
+ROOT_TOPS = {
+    "Library", "usr", "Applications", "System", "bin", "sbin", "etc",
+    "private", "var", "Developer", "cores",
+}
 
 
 # --------------------------------------------------------------------------
@@ -108,6 +131,86 @@ def read_deb_control(deb_path: Path) -> str:
                     break
                 return raw.read().decode("utf-8", "replace")
     raise ValueError(f"{deb_path.name}: control 文件缺失")
+
+
+def _open_data_tar(name: str, blob: bytes):
+    """按压缩后缀打开 data.tar，尽量走流式解压（大包不整体读进内存）。"""
+    key = name.rsplit(".", 1)[-1].lower()
+    if key in ("gz", "xz", "bz2"):
+        try:
+            return tarfile.open(fileobj=io.BytesIO(blob), mode="r:" + key)
+        except (tarfile.TarError, OSError, EOFError):
+            pass
+    try:
+        return tarfile.open(fileobj=io.BytesIO(_decompress(name, blob)), mode="r:")
+    except (tarfile.TarError, OSError, EOFError, RuntimeError):
+        return None
+
+
+def scan_deb_layout(deb_path: Path) -> dict:
+    """扫描 data.tar 的文件布局，只记录判定需要的标记位。
+
+    不保存完整文件清单，避免大包（几百兆）把内存吃满。
+    """
+    flags = {"rootless": False, "roothide": False, "root_level": False, "files": 0}
+    try:
+        data = deb_path.read_bytes()
+    except OSError:
+        return flags
+
+    member = None
+    for name, blob in _ar_members(data):
+        if name.startswith("data.tar"):
+            member = (name, blob)
+            break
+    if member is None:
+        return flags
+
+    tf = _open_data_tar(member[0], member[1])
+    if tf is None:
+        return flags
+
+    with tf:
+        for info in tf:
+            name = info.name
+            if name.startswith("./"):
+                name = name[2:]
+            if not name or name == ".":
+                continue
+            flags["files"] += 1
+            if ".jbroot" in name.lower():
+                flags["roothide"] = True
+            if name == "var/jb" or name.startswith("var/jb/"):
+                flags["rootless"] = True
+                break  # rootless 已确定，不用再往下读
+            if name.split("/", 1)[0] in ROOT_TOPS:
+                flags["root_level"] = True
+    return flags
+
+
+def detect_environment(control: dict, layout: dict) -> dict:
+    """判断 deb 面向的越狱环境，返回 {"type": ..., "by": ...}。
+
+    by 表示判定依据：declared（control 显式声明）/ path（文件布局）/ arch（架构推断）/ none。
+    """
+    declared = (control.get("Jailbreak") or "").strip().lower()
+    if declared in JB_LABELS and declared != "unknown":
+        return {"type": declared, "by": "declared"}
+
+    if layout.get("roothide"):
+        return {"type": "roothide", "by": "path"}
+    if layout.get("rootless"):
+        return {"type": "rootless", "by": "path"}
+
+    arch = (control.get("Architecture") or "").strip().lower()
+    if layout.get("root_level"):
+        # 直接装在根目录：iphoneos-arm 是传统 rootful；
+        # rootless 一定带 var/jb，所以 arm64/arm64e 只可能是 roothide（或 fakefs rootful）
+        if arch in ("iphoneos-arm64", "iphoneos-arm64e"):
+            return {"type": "roothide", "by": "arch"}
+        return {"type": "rootful", "by": "path"}
+
+    return {"type": "unknown", "by": "none"}
 
 
 def parse_control(text: str) -> dict:
@@ -396,6 +499,18 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
         if override.get("hidden"):
             continue
 
+        # 越狱环境：手动指定优先，否则按 data.tar 布局 + 架构推断
+        layout = scan_deb_layout(deb_path)
+        detected = detect_environment(control, layout)
+        forced = str(override.get("jailbreak") or "").strip().lower()
+        if forced in JB_LABELS:
+            jb_type, jb_by = forced, "override"
+        else:
+            jb_type, jb_by = detected["type"], detected["by"]
+        if jb_type == "unknown" and layout.get("files"):
+            print(f"!! {deb_path.name}: 判断不出越狱环境，可在面板里手动指定",
+                  file=sys.stderr)
+
         summary, body = split_description(control.get("Description", ""))
         summary = override.get("summary") or summary
         body = override.get("description") or body
@@ -444,6 +559,9 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
         depiction = override.get("depiction") or f"depictions/{identifier}.html"
         fields["Depiction"] = url_join(base_url, depiction)
 
+        if jb_type != "unknown":
+            fields["Jailbreak"] = jb_type
+
         entries.append({
             "identifier": identifier,
             "fields": fields,
@@ -458,6 +576,9 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
             "section": fields.get("Section", "Tweaks"),
             "category": cat_slug,
             "categoryName": cat_names.get(cat_slug) or fields.get("Section", ""),
+            "jailbreak": jb_type,
+            "jailbreakBy": jb_by,
+            "jailbreakLabel": JB_LABELS[jb_type],
             "author": fields.get("Author") or fields.get("Maintainer", ""),
             "architecture": fields.get("Architecture", "iphoneos-arm"),
             "size": len(blob),
@@ -519,6 +640,12 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
     body_html = esc(entry["body"]).replace("\n", "<br>")
     changelog_html = esc(entry["changelog"]).replace("\n", "<br>") if entry["changelog"] else ""
     icon = url_join(repo_cfg["baseUrl"], entry["icon"]) if entry["icon"] else ""
+
+    jb_type = entry.get("jailbreak", "unknown")
+    jb_row = ""
+    if jb_type != "unknown":
+        jb_row = (f'    <div class="gr"><span>环境</span><b>{esc(JB_LABELS[jb_type])}'
+                  f' · {esc(JB_DESC[jb_type])}</b></div>\n')
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -582,7 +709,7 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
     <div class="gr"><span>作者</span><b>{esc(entry['author'] or '未知')}</b></div>
     <div class="gr"><span>大小</span><b>{esc(entry['sizeText'])}</b></div>
     <div class="gr"><span>架构</span><b>{esc(entry['architecture'])}</b></div>
-    <div class="gr"><span>分类</span><b>{esc(entry['section'])}</b></div>
+{jb_row}    <div class="gr"><span>分类</span><b>{esc(entry['section'])}</b></div>
   </div>
 
   <div class="card"><h2>介绍</h2><div class="body">{body_html or esc(entry['summary'])}</div></div>
@@ -617,13 +744,15 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         summary = esc(item["summary"] or "")
         search_blob = esc(" ".join([item["name"], item["identifier"], summary,
                                     item["section"], item["author"]]).lower())
+        jb = item.get("jailbreak", "unknown")
+        jb_badge = f'<span class="jb jb-{jb}">{esc(JB_LABELS[jb])}</span>'
         cards.append(f"""
-      <li class="pkg" data-s="{search_blob}" data-cat="{esc(item['section'])}">
+      <li class="pkg" data-s="{search_blob}" data-cat="{esc(item['section'])}" data-jb="{esc(jb)}">
         <div class="pkg-ico">{icon_html}</div>
         <div class="pkg-body">
           <div class="pkg-top">
             <span class="pkg-name">{esc(item['name'])}</span>
-            <span class="pkg-ver">{esc(item['version'])}</span>
+            <span class="pkg-ver">{esc(item['version'])}</span>{jb_badge}
           </div>
           <div class="pkg-id">{esc(item['identifier'])}</div>
           <div class="pkg-desc">{summary}</div>
@@ -656,6 +785,25 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
             )
         chips_html = '<div class="chips" id="chips">' + "".join(chips) + "</div>"
 
+    # 环境筛选条：只有存在多种越狱环境时才渲染
+    jb_counts: dict[str, int] = {}
+    for item in entries:
+        key = item.get("jailbreak", "unknown")
+        jb_counts[key] = jb_counts.get(key, 0) + 1
+    jb_chips_html = ""
+    if len(jb_counts) > 1:
+        jb_order = [k for k in ("rootful", "rootless", "roothide", "unknown") if k in jb_counts]
+        jb_chips = [
+            f'<button type="button" class="chip active" data-jb="" onclick="pickJb(this)">'
+            f'全部环境<b>{len(entries)}</b></button>'
+        ]
+        for key in jb_order:
+            jb_chips.append(
+                f'<button type="button" class="chip" data-jb="{key}" onclick="pickJb(this)">'
+                f'{esc(JB_LABELS[key])}<b>{jb_counts[key]}</b></button>'
+            )
+        jb_chips_html = '<div class="chips chips-env" id="envchips">' + "".join(jb_chips) + "</div>"
+
     update_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
 
     links_html = "".join(
@@ -671,6 +819,7 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         "{{PACKAGE_COUNT}}": str(len(entries)),
         "{{CATEGORY_COUNT}}": str(len(grouped)),
         "{{CHIPS}}": chips_html,
+        "{{ENV_CHIPS}}": jb_chips_html,
         "{{UPDATED}}": update_time,
         "{{CARDS}}": "".join(cards) if cards else
                      '<div class="empty">这个源里还没有插件。<br>使用本地管理面板上传第一个 .deb 吧。</div>',
@@ -723,6 +872,13 @@ def main() -> int:
     loose = sum(1 for e in entries if not e["category"])
     if loose:
         print(f"   · （未分类）           debs/            {loose} 个")
+
+    jb_stat: dict[str, int] = {}
+    for item in entries:
+        jb_stat[item["jailbreak"]] = jb_stat.get(item["jailbreak"], 0) + 1
+    if jb_stat:
+        parts = [f"{JB_LABELS[k]} {v}" for k, v in jb_stat.items() if k in JB_LABELS]
+        print("== 越狱环境 " + " · ".join(parts))
 
     # 复制 deb
     for item in entries:
