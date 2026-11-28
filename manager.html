@@ -1566,6 +1566,9 @@
     debs: [],
     debDirs: [],
     keepDirs: [],
+    pendingMoves: [],
+    pendingDeletes: [],
+    pendingAdds: [],
     categories: [],
     online: null,
     parsed: {},
@@ -2098,6 +2101,9 @@
       })
       .then(function (all) {
         state.debs = all;
+        applyPendingDeletes();
+        applyPendingMoves();
+        applyPendingAdds();
       });
   }
 
@@ -2570,8 +2576,15 @@
                 speed ? fmtBytes(speed) + '/s' : '');
             });
         });
-      }).then(function () {
+      }).then(function (res) {
         doneBytes += (file.size || 0);
+        state.pendingAdds.push({
+          name: file.name,
+          size: file.size || 0,
+          sha: (res && res.content && res.content.sha) || null,
+          path: dir + file.name,
+          dir: slugifyCat(dir.replace(/^debs\//, '').replace(/\/+$/, '')) || ''
+        });
         next();
       }).catch(function (err) {
         $('upProgress').classList.add('bad');
@@ -2881,6 +2894,7 @@
       toast('已移动 ' + deb.name, 'ok');
       setStatus('catStatus', '', '');
       fb.sel = [];
+      renderFinder();
       return refreshAll(true);
     }).catch(function (err) {
       setStatus('catStatus', '移动失败：' + err.message, 'bad');
@@ -2906,6 +2920,7 @@
         toast('已移动 ' + moves.length + ' 个插件', 'ok');
         setStatus('catStatus', '', '');
         fb.sel = [];
+        renderFinder();
         refreshAll(true);
       })
       .catch(function (err) {
@@ -3152,6 +3167,7 @@
               (failed ? '，' + failed + ' 个失败' : ''), failed ? 'warn' : 'ok');
         setStatus('catStatus', failed ? ('有 ' + failed + ' 个删除失败') : '', failed ? 'bad' : '');
         fb.sel = [];
+        renderFinder();
         refreshAll(true);
         return;
       }
@@ -3162,6 +3178,8 @@
       setStatus('catStatus', '正在删除 ' + i + '/' + list.length + '…', '');
       delFile(p, deb.sha, 'delete: ' + deb.name)
         .then(function () {
+          state.pendingDeletes.push(p);
+          state.debs = (state.debs || []).filter(function (d) { return d.path !== p; });
           if (entry.key && state.packages[entry.key]) {
             delete state.packages[entry.key];
             return commitPackages('remove metadata: ' + entry.key);
@@ -3456,6 +3474,62 @@
      旧实现用 Contents API 读 content 再写回去，但 GitHub 对 >1MB 的文件
      只返回空 content（encoding: none），所以稍微大点的包全都报「读取原始 deb 失败」。
      现在改走 Git Data API：一次 tree 提交可以搬任意多个文件。 */
+  /* GitHub Contents API 带着约 60 秒的 CDN 缓存：刚移动完立刻重新拉列表，
+     拿到的常常还是「文件在旧目录」的快照，于是面板看上去像没移动成功。
+     这里把已经提交成功的移动记下来，列表还没追上时先用本地记录修正；
+     等真实列表里出现新位置了，补丁自动作废。 */
+  function applyPendingMoves() {
+    if (!state.pendingMoves || !state.pendingMoves.length) return;
+    if (!state.debs || !state.debs.length) return;
+
+    var paths = {};
+    state.debs.forEach(function (d) { paths[d.path] = d; });
+
+    var keep = [];
+    state.pendingMoves.forEach(function (m) {
+      if (paths[m.target]) return;      // 服务端已经能看到新位置，不需要补丁了
+      var d = paths[m.src];
+      if (d) {
+        d.path = m.target;
+        d.dir = m.dir;
+        delete paths[m.src];
+        paths[m.target] = d;
+      }
+      keep.push(m);                      // 缓存还没追上，继续挂着
+    });
+    state.pendingMoves = keep;
+  }
+
+  function applyPendingDeletes() {
+    if (!state.pendingDeletes || !state.pendingDeletes.length) return;
+    if (!state.debs) return;
+
+    var stillThere = {};
+    state.debs.forEach(function (d) {
+      if (state.pendingDeletes.indexOf(d.path) >= 0) stillThere[d.path] = 1;
+    });
+    state.debs = state.debs.filter(function (d) { return !stillThere[d.path]; });
+    /* 列表里已经看不到这些文件了 = 缓存追上来了，记录可以清掉 */
+    state.pendingDeletes = Object.keys(stillThere);
+  }
+
+  function applyPendingAdds() {
+    if (!state.pendingAdds || !state.pendingAdds.length) return;
+    if (!state.debs) return;
+
+    var has = {};
+    state.debs.forEach(function (d) { has[d.path] = 1; });
+
+    var keep = [];
+    state.pendingAdds.forEach(function (a) {
+      if (has[a.path]) return;              // 服务端列表已经包含它了
+      state.debs.push({ name: a.name, size: a.size, sha: a.sha, path: a.path, dir: a.dir });
+      has[a.path] = 1;
+      keep.push(a);
+    });
+    state.pendingAdds = keep;
+  }
+
   function moveDebs(items, slug) {
     var branch = state.cfg.branch;
     var headSha = null, baseTree = null;
@@ -3511,7 +3585,13 @@
             .then(function (c) {
               return api('PATCH', '/git/refs/heads/' + branch, { sha: c.sha, force: false });
             })
-            .then(function () { return moves; });
+            .then(function () {
+              moves.forEach(function (m) {
+                state.pendingMoves.push({ src: m.src, target: m.target, dir: slug || '' });
+              });
+              applyPendingMoves();
+              return moves;
+            });
         });
       });
   }
