@@ -2593,6 +2593,32 @@
     return counts;
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 分类 = debs 下的真实目录                                             */
+  /* git 不保存空目录，所以新建分类时用 .gitkeep 占位，                    */
+  /* 否则 config 里写了分类，debs/ 里却看不到这个文件夹。                  */
+  /* ------------------------------------------------------------------ */
+  var CAT_DIR_KEEP = '# 占位文件：让 debs/<分类>/ 目录能存进 git。删除后这个空文件夹会消失。\n';
+
+  function ensureCatDir(slug) {
+    var path = 'debs/' + slug + '/.gitkeep';
+    return api('GET', '/contents/' + encPath(path) + '?ref=' + encodeURIComponent(state.cfg.branch))
+      .then(function (ex) {
+        if (ex && ex.sha) return null;
+        return putFile(path, CAT_DIR_KEEP, 'mkdir debs/' + slug);
+      });
+  }
+
+  function removeCatDir(slug) {
+    var path = 'debs/' + slug + '/.gitkeep';
+    return api('GET', '/contents/' + encPath(path) + '?ref=' + encodeURIComponent(state.cfg.branch))
+      .then(function (ex) {
+        if (ex && ex.sha) return delFile(path, ex.sha, 'rmdir debs/' + slug);
+        return null;
+      })
+      .catch(function () { return null; });
+  }
+
   /* ---------- Finder 视图 ---------- */
   var fb = { dir: '', view: 'icon', sel: [], dragPath: null };
 
@@ -3292,12 +3318,15 @@
     state.categories = normalizeCats(next);
 
     setStatus('catStatus', '正在创建…', '');
-    saveCategories('add category: ' + slug).then(function () {
-      setStatus('catStatus', '已创建「' + name + '」，可以把插件拖进去了', 'ok');
-      toast('已创建文件夹 ' + name, 'ok');
-    }).catch(function (err) {
-      setStatus('catStatus', '创建失败：' + err.message, 'bad');
-    });
+    saveCategories('add category: ' + slug)
+      .then(function () { return ensureCatDir(slug); })
+      .then(function () {
+        setStatus('catStatus', '已创建「' + name + '」→ debs/' + slug + '/', 'ok');
+        toast('已创建文件夹 ' + name + '（debs/' + slug + '/）', 'ok');
+        if (typeof loadDebs === 'function') return loadDebs().then(renderFinder, function () {});
+      }).catch(function (err) {
+        setStatus('catStatus', '创建失败：' + err.message, 'bad');
+      });
   }
 
   function renameCategory(slug) {
@@ -3350,12 +3379,15 @@
 
     state.categories = allCategories().filter(function (c) { return c.slug !== slug; })
       .map(function (c, i) { return { slug: c.slug, name: c.name, order: i + 1 }; });
-    saveCategories('delete category: ' + slug).then(function () {
-      fb.sel = [];
-      toast('已删除分类', 'ok');
-    }).catch(function (err) {
-      toast('删除失败：' + err.message, 'bad');
-    });
+    saveCategories('delete category: ' + slug)
+      .then(function () { return removeCatDir(slug); })
+      .then(function () {
+        fb.sel = [];
+        toast('已删除分类', 'ok');
+        if (typeof loadDebs === 'function') return loadDebs().then(renderFinder, function () {});
+      }).catch(function (err) {
+        toast('删除失败：' + err.message, 'bad');
+      });
   }
 
   /* 把 deb 移动到另一个分类目录：先写入新路径，再删除旧文件 */
