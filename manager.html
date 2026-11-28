@@ -557,7 +557,7 @@
   .fb-crumb .sep { color: var(--text-3); font-weight: 400; }
   .fb-crumb .crumb { cursor: pointer; border-radius: 5px; padding: 1px 3px; }
   .fb-crumb .crumb:hover { background: var(--fill); }
-  .fb-tools { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+  .fb-tools { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; flex-wrap: wrap; justify-content: flex-end; }
 
   .fbseg { display: inline-flex; gap: 2px; padding: 2px; background: var(--fill); border-radius: 8px; }
   .fbseg-btn {
@@ -1229,7 +1229,13 @@
                 <button class="btn btn-sm" id="fbHeal" title="检查 debs/ 下每个分类是否都有真实目录">
                   <svg class="i"><use href="#i-refresh"/></svg><span class="btn-label">检查目录</span>
                 </button>
-                <button class="btn btn-sm btn-primary" id="fbNew">
+                <button class="btn btn-sm" id="fbDiscard" style="display:none" title="放弃所有未提交的移动/删除">
+                  <svg class="i"><use href="#i-chevron-left"/></svg><span class="btn-label">放弃</span>
+                </button>
+                <button class="btn btn-sm" id="fbCommit" disabled title="把暂存的移动/删除一次性提交（快捷键 ⌘S）">
+                  <svg class="i"><use href="#i-up"/></svg><span class="btn-label">提交</span>
+                </button>
+                <button class="btn btn-sm" id="fbNew">
                   <svg class="i"><use href="#i-plus"/></svg><span class="btn-label">新建文件夹</span>
                 </button>
               </div>
@@ -1245,6 +1251,7 @@
             </div>
           </div>
 
+          <div class="status-line" id="fbStaged"></div>
           <div class="status-line" id="catStatus"></div>
         </section>
 
@@ -1569,6 +1576,7 @@
     pendingMoves: [],
     pendingDeletes: [],
     pendingAdds: [],
+    staged: { moves: [], deletes: [] },
     categories: [],
     online: null,
     parsed: {},
@@ -2104,6 +2112,7 @@
         applyPendingDeletes();
         applyPendingMoves();
         applyPendingAdds();
+        applyStaged();
       });
   }
 
@@ -2429,10 +2438,10 @@
     btn.textContent = '提交中…';
 
     var moving = newCat !== curCat;
-    var chain = moving
-      ? (newCat ? ensureCatDir(newCat).catch(function () {}) : Promise.resolve())
-          .then(function () { return moveDeb(entry, newCat); })
-      : Promise.resolve(entry.deb.path);
+    if (moving) {
+      stageMove(entry.deb.path, 'debs/' + (newCat ? newCat + '/' : '') + entry.deb.name);
+    }
+    var chain = Promise.resolve();
 
     chain.then(function () {
       if (Object.keys(data).length) state.packages[key] = data;
@@ -2441,11 +2450,12 @@
       return commitPackages('update metadata: ' + key);
     }).then(function () {
       if (moving) {
-        toast(newCat ? '已移动到「' + catNameOf(newCat) + '」并提交' : '已移动到根目录并提交', 'ok');
+        toast('元数据已提交，位置变更等你点「提交」', 'ok');
       } else {
         toast('已提交，Actions 将自动重建源', 'ok');
       }
       closeEditor();
+      updateStagedUI();
       return refreshAll(true);
     }).catch(function (err) {
       toast('提交失败：' + err.message, 'bad');
@@ -2791,6 +2801,8 @@
     var host = $('fbMain');
     if (!host) return;
 
+    updateStagedUI();
+
     var cats = allCategories();
     if ($('navCatCount')) $('navCatCount').textContent = cats.length;
 
@@ -2885,22 +2897,12 @@
     var deb = (state.debs || []).filter(function (d) { return d.path === path; })[0];
     if (!deb || (deb.dir || '') === slug) return;
 
-    var entry = entryOfPath(path);
-    if (!entry) return;
-
-    setStatus('catStatus', '正在移动到 ' + (slug ? '「' + catNameOf(slug) + '」' : '根目录') + '…', '');
-    var ready = slug ? ensureCatDir(slug).catch(function () {}) : Promise.resolve();
-    ready.then(function () { return moveDeb(entry, slug); }).then(function () {
-      toast('已移动 ' + deb.name, 'ok');
-      setStatus('catStatus', '', '');
-      fb.sel = [];
-      renderFinder();
-      return refreshAll(true);
-    }).catch(function (err) {
-      setStatus('catStatus', '移动失败：' + err.message, 'bad');
-      toast('移动失败：' + err.message, 'bad');
-      renderFinder();
-    });
+    stageMove(path, 'debs/' + (slug ? slug + '/' : '') + deb.name);
+    fb.sel = [];
+    renderFinder();
+    updateStagedUI();
+    setStatus('catStatus', '已移动到' + (slug ? '「' + catNameOf(slug) + '」' : '根目录') +
+      '，点「提交」生效', 'ok');
   }
 
   function batchMove(paths, slug) {
@@ -2910,24 +2912,19 @@
     }).filter(Boolean);
     if (!items.length) { toast('没找到要移动的文件，先刷新一下', 'warn'); return; }
 
-    setStatus('catStatus', '正在移动 ' + items.length + ' 个插件…', '');
-    /* 目标分类的目录不一定存在（git 不存空目录），先补一个占位再搬 */
-    var ready = slug ? ensureCatDir(slug).catch(function () {}) : Promise.resolve();
+    var n = 0;
+    items.forEach(function (it) {
+      var target = 'debs/' + (slug ? slug + '/' : '') + it.name;
+      if (target === it.path) return;
+      stageMove(it.path, target);
+      n++;
+    });
 
-    ready
-      .then(function () { return moveDebs(items, slug); })
-      .then(function (moves) {
-        toast('已移动 ' + moves.length + ' 个插件', 'ok');
-        setStatus('catStatus', '', '');
-        fb.sel = [];
-        renderFinder();
-        refreshAll(true);
-      })
-      .catch(function (err) {
-        setStatus('catStatus', '移动失败：' + err.message, 'bad');
-        toast('移动失败：' + err.message, 'bad');
-        refreshAll(true);
-      });
+    fb.sel = [];
+    renderFinder();
+    updateStagedUI();
+    setStatus('catStatus', '已移动 ' + n + ' 个插件到' +
+      (slug ? '「' + catNameOf(slug) + '」' : '根目录') + '，点「提交」生效', 'ok');
   }
 
   /* ------------------------------------------------------------------ */
@@ -3155,44 +3152,16 @@
     if (!list.length) return;
     var names = list.map(function (p) { return p.split('/').pop(); });
     var msg = list.length === 1
-      ? '确定要删除 ' + names[0] + ' 吗？\n\n删除后 Actions 会重建源，该插件将从源中消失。'
-      : '确定要删除这 ' + list.length + ' 个插件吗？\n\n' + names.slice(0, 8).join('\n') +
-        (list.length > 8 ? '\n…' : '') + '\n\n删除后 Actions 会重建源。';
+      ? '把 ' + names[0] + ' 标记为删除？\n\n先加进待提交列表，点「提交」后才会真正从仓库删掉。'
+      : '把这 ' + list.length + ' 个插件标记为删除？\n\n' + names.slice(0, 8).join('\n') +
+        (list.length > 8 ? '\n…' : '') + '\n\n先加进待提交列表，点「提交」后才会真正删掉。';
     if (!confirm(msg)) return;
 
-    var i = 0, failed = 0;
-    function step() {
-      if (i >= list.length) {
-        toast('已删除 ' + (list.length - failed) + ' 个插件' +
-              (failed ? '，' + failed + ' 个失败' : ''), failed ? 'warn' : 'ok');
-        setStatus('catStatus', failed ? ('有 ' + failed + ' 个删除失败') : '', failed ? 'bad' : '');
-        fb.sel = [];
-        renderFinder();
-        refreshAll(true);
-        return;
-      }
-      var p = list[i++];
-      var entry = entryOfPath(p);
-      var deb = (state.debs || []).filter(function (d) { return d.path === p; })[0];
-      if (!entry || !deb) { step(); return; }
-      setStatus('catStatus', '正在删除 ' + i + '/' + list.length + '…', '');
-      delFile(p, deb.sha, 'delete: ' + deb.name)
-        .then(function () {
-          state.pendingDeletes.push(p);
-          state.debs = (state.debs || []).filter(function (d) { return d.path !== p; });
-          if (entry.key && state.packages[entry.key]) {
-            delete state.packages[entry.key];
-            return commitPackages('remove metadata: ' + entry.key);
-          }
-        })
-        .then(step)
-        .catch(function (err) {
-          failed++;
-          toast('删除失败：' + err.message, 'bad');
-          step();
-        });
-    }
-    step();
+    list.forEach(stageDelete);
+    fb.sel = [];
+    renderFinder();
+    updateStagedUI();
+    setStatus('catStatus', '已标记删除 ' + list.length + ' 个插件，点「提交」生效', 'ok');
   }
 
   /* 事件只绑一次，内容重建不影响 */
@@ -3530,9 +3499,82 @@
     state.pendingAdds = keep;
   }
 
-  function moveDebs(items, slug) {
+  /* ------------------------------------------------------------------ */
+  /* 暂存区：移动/删除只改本地，点「提交」才真正写进仓库                    */
+  /* 一次提交把所有改动压成一个 commit，省掉每操作一次 API + 一次构建      */
+  /* ------------------------------------------------------------------ */
+  function dirSlugOf(path) {
+    var rest = String(path).replace(/^debs\//, '');
+    var parts = rest.split('/');
+    if (parts.length < 2) return '';
+    return slugifyCat(parts[0]) || parts[0];
+  }
+
+  function stagedCount() {
+    return state.staged.moves.length + state.staged.deletes.length;
+  }
+
+  function stageMove(from, to) {
+    if (!from || !to || from === to) return;
+
+    /* 链式合并：A→B 再 B→C，只留 A→C，避免提交时同一路径建了又删 */
+    var merged = false;
+    state.staged.moves.forEach(function (m) {
+      if (m.to === from) { m.to = to; merged = true; }
+    });
+    if (!merged) state.staged.moves.push({ from: from, to: to });
+
+    var d = (state.debs || []).filter(function (x) { return x.path === from; })[0];
+    if (d) { d.path = to; d.dir = dirSlugOf(to); }
+  }
+
+  function stageDelete(path) {
+    if (!path) return;
+    state.staged.moves = state.staged.moves.filter(function (m) {
+      return m.from !== path && m.to !== path;
+    });
+    if (state.staged.deletes.indexOf(path) < 0) state.staged.deletes.push(path);
+    state.pendingAdds = (state.pendingAdds || []).filter(function (a) { return a.path !== path; });
+    state.debs = (state.debs || []).filter(function (d) { return d.path !== path; });
+  }
+
+  /* 从远端重新拉列表后，把还没提交的改动再盖回去，避免刷新把暂存冲掉 */
+  function applyStaged() {
+    if (!state.debs) return;
+    state.staged.moves.forEach(function (m) {
+      var d = state.debs.filter(function (x) { return x.path === m.from; })[0];
+      if (d) { d.path = m.to; d.dir = dirSlugOf(m.to); }
+    });
+    state.staged.deletes.forEach(function (p) {
+      state.debs = state.debs.filter(function (d) { return d.path !== p; });
+    });
+  }
+
+  function discardStaged() {
+    if (!stagedCount()) return Promise.resolve();
+    if (!confirm('放弃 ' + stagedCount() + ' 项未提交的更改？\n\n文件会回到仓库里的原位置。')) {
+      return Promise.resolve();
+    }
+    state.staged = { moves: [], deletes: [] };
+    updateStagedUI();
+    return refreshAll(true);
+  }
+
+  function stagedMessage(moves, dels) {
+    var parts = [];
+    if (moves.length) parts.push('move ' + moves.length);
+    if (dels.length) parts.push('delete ' + dels.length);
+    return 'batch: ' + parts.join(' + ');
+  }
+
+  function commitStaged() {
+    var moves = state.staged.moves.filter(function (m) { return m.from !== m.to; });
+    var dels = state.staged.deletes.slice();
+    if (!moves.length && !dels.length) { toast('没有待提交的更改', 'warn'); return Promise.resolve(); }
+
     var branch = state.cfg.branch;
     var headSha = null, baseTree = null;
+    setStatus('catStatus', '正在提交 ' + (moves.length + dels.length) + ' 项更改…', '');
 
     return api('GET', '/git/ref/heads/' + branch)
       .then(function (ref) {
@@ -3550,58 +3592,65 @@
           if (t.type === 'blob') shaByPath[t.path] = t.sha;
         });
 
-        function shaOf(path) {
-          if (shaByPath[path]) return Promise.resolve(shaByPath[path]);
-          return api('GET', '/contents/' + encPath(path) + '?ref=' + encodeURIComponent(branch))
-            .then(function (d) { return d && d.sha; });
-        }
-
-        return Promise.all(items.map(function (it) {
-          var target = 'debs/' + (slug ? slug + '/' : '') + it.name;
-          if (target === it.path) return null;
-          if (shaByPath[target]) return Promise.reject(new Error('目标位置已有同名文件：' + target));
-          return shaOf(it.path).then(function (sha) {
-            if (!sha) throw new Error('仓库里找不到这个文件了：' + it.path + '（刷新一下再试）');
-            return { src: it.path, target: target, sha: sha };
-          });
-        })).then(function (list) {
-          var moves = list.filter(Boolean);
-          if (!moves.length) return [];
-
-          var ops = [];
-          moves.forEach(function (m) {
-            ops.push({ path: m.src, mode: '100644', type: 'blob', sha: null });
-            ops.push({ path: m.target, mode: '100644', type: 'blob', sha: m.sha });
-          });
-
-          return api('POST', '/git/trees', { base_tree: baseTree, tree: ops })
-            .then(function (t) {
-              return api('POST', '/git/commits', {
-                message: 'move ' + moves.length + ' file(s) -> debs/' + (slug || '(root)'),
-                tree: t.sha,
-                parents: [headSha]
-              });
-            })
-            .then(function (c) {
-              return api('PATCH', '/git/refs/heads/' + branch, { sha: c.sha, force: false });
-            })
-            .then(function () {
-              moves.forEach(function (m) {
-                state.pendingMoves.push({ src: m.src, target: m.target, dir: slug || '' });
-              });
-              applyPendingMoves();
-              return moves;
-            });
+        var ops = [];
+        moves.forEach(function (m) {
+          if (shaByPath[m.to]) throw new Error('目标位置已有同名文件：' + m.to);
+          var sha = shaByPath[m.from];
+          if (!sha) throw new Error('仓库里找不到这个文件了：' + m.from);
+          ops.push({ path: m.from, mode: '100644', type: 'blob', sha: null });
+          ops.push({ path: m.to, mode: '100644', type: 'blob', sha: sha });
         });
+        dels.forEach(function (p) {
+          ops.push({ path: p, mode: '100644', type: 'blob', sha: null });
+        });
+        if (!ops.length) throw new Error('没有可提交的更改');
+
+        return api('POST', '/git/trees', { base_tree: baseTree, tree: ops })
+          .then(function (t) {
+            return api('POST', '/git/commits', {
+              message: stagedMessage(moves, dels), tree: t.sha, parents: [headSha]
+            });
+          })
+          .then(function (c) {
+            return api('PATCH', '/git/refs/heads/' + branch, { sha: c.sha, force: false });
+          });
+      })
+      .then(function () {
+        /* 提交后列表缓存还没追上，先把改动记成补丁，界面不会回退 */
+        moves.forEach(function (m) {
+          state.pendingMoves.push({ src: m.from, target: m.to, dir: dirSlugOf(m.to) });
+        });
+        dels.forEach(function (p) { state.pendingDeletes.push(p); });
+
+        state.staged = { moves: [], deletes: [] };
+        updateStagedUI();
+        setStatus('catStatus', '已提交 ' + (moves.length + dels.length) + ' 项更改，等待 Actions 构建', 'ok');
+        toast('已提交 ' + (moves.length + dels.length) + ' 项更改', 'ok');
+        return refreshAll(true);
+      })
+      .catch(function (err) {
+        setStatus('catStatus', '提交失败：' + err.message, 'bad');
+        toast('提交失败：' + err.message, 'bad');
+        throw err;
       });
   }
 
-  function moveDeb(entry, slug) {
-    return moveDebs([{ path: entry.deb.path, name: entry.deb.name }], slug)
-      .then(function (moves) {
-        return moves.length ? moves[0].target : entry.deb.path;
-      });
+  function updateStagedUI() {
+    var n = stagedCount();
+    var btn = $('fbCommit');
+    if (btn) {
+      btn.disabled = !n;
+      var lbl = btn.querySelector('.btn-label');
+      if (lbl) lbl.textContent = n ? ('提交 ' + n) : '提交';
+    }
+    if ($('fbDiscard')) $('fbDiscard').style.display = n ? '' : 'none';
+    if ($('fbStaged')) {
+      $('fbStaged').textContent = n
+        ? ('未提交：移动 ' + state.staged.moves.length + ' · 删除 ' + state.staged.deletes.length)
+        : '';
+    }
   }
+
 
   /* ------------------------------------------------------------------ */
   /* 描述页                                                              */
@@ -4091,6 +4140,27 @@
         .then(function () { renderFinder(); }, function () {})
         .catch(function (err) { setStatus('catStatus', '检查失败：' + err.message, 'bad'); });
     });
+
+    if ($('fbCommit')) {
+      $('fbCommit').addEventListener('click', function () {
+        if (!state.cfg.token) { toast('先连接仓库', 'warn'); return; }
+        commitStaged();
+      });
+    }
+    if ($('fbDiscard')) {
+      $('fbDiscard').addEventListener('click', function () { discardStaged(); });
+    }
+
+    /* ⌘S / Ctrl+S 提交；有未提交改动时离开页面给个提醒 */
+    document.addEventListener('keydown', function (ev) {
+      if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 's') {
+        if (stagedCount()) { ev.preventDefault(); commitStaged(); }
+      }
+    });
+    window.addEventListener('beforeunload', function (ev) {
+      if (stagedCount()) { ev.preventDefault(); ev.returnValue = ''; return ''; }
+    });
+
     if ($('fbBack')) {
       $('fbBack').addEventListener('click', function () {
         fb.dir = '';
