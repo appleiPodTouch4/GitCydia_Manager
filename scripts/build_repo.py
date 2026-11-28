@@ -892,6 +892,15 @@ def main() -> int:
     if icons_src.exists():
         shutil.copytree(icons_src, public / "icons", dirs_exist_ok=True)
 
+    # 源图标：Sileo / Cydia 固定读取仓库根目录的 CydiaIcon.png（不在 icons/ 里）
+    icon_rel = str(repo_cfg.get("icon") or "")
+    if icon_rel and "://" not in icon_rel:
+        icon_src_path = ROOT / icon_rel
+        if not icon_src_path.is_file():
+            icon_src_path = icons_src / "repo.png"
+        if icon_src_path.is_file():
+            shutil.copy2(icon_src_path, public / "CydiaIcon.png")
+
     # depiction 页面：优先用自定义文件，否则生成默认页
     dep_dir = public / "depictions"
     dep_dir.mkdir(parents=True, exist_ok=True)
