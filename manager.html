@@ -1653,6 +1653,7 @@
     pendingDeletes: [],
     pendingAdds: [],
     staged: { moves: [], deletes: [] },
+    syncedHead: null,
     canWrite: null,
     localToken: null,
     categories: [],
@@ -3670,8 +3671,11 @@
         d.dir = m.dir;
         delete paths[m.src];
         paths[m.target] = d;
+        keep.push(m);                    // 缓存还没追上，继续挂着
       }
-      keep.push(m);                      // 缓存还没追上，继续挂着
+      /* 新旧位置都不在列表里：说明这个文件被别人搬到别处或删了，
+         补丁已经没有意义，丢掉，免得界面永远停在旧位置 */
+      
     });
     state.pendingMoves = keep;
   }
@@ -3850,7 +3854,24 @@
 
     setStatus('catStatus', '正在提交 ' + (moves.length + dels.length) + ' 项更改…', '');
 
-    return commitOnce(true)
+    /* 提交前先看一眼远端：如果 head 已经不是我们上次同步时的那个，
+       说明这段时间里有别人推了东西，先把远端状态同步进来再提交。
+       这样暂存里那些「对方已经改过」的条目会在提交时被识别出来跳过，
+       而不是拿着旧快照硬写。 */
+    var merged = false;
+
+    return api('GET', '/git/ref/heads/' + branch)
+      .then(function (ref) {
+        var sha = ref && ref.object && ref.object.sha;
+        if (sha && state.syncedHead && sha !== state.syncedHead) {
+          merged = true;
+          setStatus('catStatus', '远端有新提交（别人刚推送），正在同步后再提交…', '');
+          return refreshAll(true);
+        }
+      })
+      .then(function () {
+        return commitOnce(!merged);
+      })
       .catch(function (err) {
         var msg = String((err && err.message) || '');
         /* 422 / not a fast forward：这几秒里别人也 push 了，重读一次分支头再提交 */
@@ -3872,9 +3893,15 @@
 
         state.staged = { moves: [], deletes: [] };
         updateStagedUI();
-        var note = skipped.length ? ('，跳过 ' + skipped.length + ' 项（远端已变化）') : '';
+
+        var note = '';
+        if (skipped.length) {
+          var names = skipped.slice(0, 3).map(function (p) { return p.split('/').pop(); }).join('、');
+          note = '，跳过 ' + skipped.length + ' 项（远端已变化：' + names + (skipped.length > 3 ? '…' : '') +
+                 '，刷新后可重新处理）';
+        }
         setStatus('catStatus', '已提交 ' + (moves.length + dels.length) + ' 项更改' + note + '，等待 Actions 构建', 'ok');
-        toast('已提交 ' + (moves.length + dels.length) + ' 项更改' + note, 'ok');
+        toast('已提交 ' + (moves.length + dels.length) + ' 项更改' + note, skipped.length ? 'warn' : 'ok');
         return refreshAll(true);
       })
       .catch(function (err) {
@@ -4390,6 +4417,14 @@
     });
   }
 
+  /* 记下「我这份列表是基于哪个 commit 看到的」，提交前用它判断远端有没有被别人推过 */
+  function stampHead() {
+    if (!state.cfg.token) return Promise.resolve();
+    return api('GET', '/git/ref/heads/' + state.cfg.branch).then(function (ref) {
+      if (ref && ref.object && ref.object.sha) state.syncedHead = ref.object.sha;
+    }, function () { return null; });
+  }
+
   function refreshAll(silent) {
     if (!state.cfg.token) return Promise.resolve();
     return loadDebs().catch(function (err) {
@@ -4407,6 +4442,7 @@
       return loadPagesInfo();
     }).then(function () {
       renderAll();
+      return stampHead();
     }).catch(function (err) {
       if (!silent) toast('刷新失败：' + err.message, 'bad');
     });
