@@ -3024,13 +3024,28 @@
     box.innerHTML = dataUrl ? '<img src="' + esc(dataUrl) + '" alt="源图标">' : '未设置';
   }
 
+  /* 读仓库里的图片内容（base64）。
+     Contents API 对 >1MB 的文件只返回空 content + encoding:none，
+     所以拿不到就退回 /git/blobs/{sha}，不然大图会误判成「还没设置」。 */
+  function readRepoFileB64(path) {
+    return api('GET', '/contents/' + encPath(path) + '?ref=' + encodeURIComponent(state.cfg.branch))
+      .then(function (data) {
+        if (!data || Array.isArray(data)) throw new Error('empty');
+        if (data.content) return String(data.content).replace(/\s+/g, '');
+        if (!data.sha) throw new Error('empty');
+        return api('GET', '/git/blobs/' + data.sha).then(function (blob) {
+          if (!blob || !blob.content) throw new Error('empty');
+          return String(blob.content).replace(/\s+/g, '');
+        });
+      });
+  }
+
   function loadIconPreview() {
     if (!$('iconBox')) return Promise.resolve();
     if (!state.cfg.token) { setIconBox(''); return Promise.resolve(); }
-    return api('GET', '/contents/' + encPath(iconPath()) + '?ref=' + encodeURIComponent(state.cfg.branch))
-      .then(function (data) {
-        if (!data || Array.isArray(data) || !data.content) throw new Error('empty');
-        setIconBox('data:image/png;base64,' + String(data.content).replace(/\s+/g, ''));
+    return readRepoFileB64(iconPath())
+      .then(function (b64) {
+        setIconBox('data:image/png;base64,' + b64);
         setStatus('iconStatus', '', '');
       })
       .catch(function () {
@@ -3119,10 +3134,9 @@
   function loadBannerPreview() {
     if (!$('bannerBox')) return Promise.resolve();
     if (!state.cfg.token) { setBannerBox(''); return Promise.resolve(); }
-    return api('GET', '/contents/' + encPath(bannerPath()) + '?ref=' + encodeURIComponent(state.cfg.branch))
-      .then(function (data) {
-        if (!data || Array.isArray(data) || !data.content) throw new Error('empty');
-        setBannerBox('data:image/png;base64,' + String(data.content).replace(/\s+/g, ''));
+    return readRepoFileB64(bannerPath())
+      .then(function (b64) {
+        setBannerBox('data:image/png;base64,' + b64);
         setStatus('bannerStatus', '', '');
       })
       .catch(function () {
