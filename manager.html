@@ -2836,8 +2836,7 @@
     var cur = sel.value;
 
     var html = '<option value="' + DEFAULT_UPLOAD_CAT + '">未分类（debs/' +
-               DEFAULT_UPLOAD_CAT + '/）</option>' +
-               '<option value="">根目录（debs/，会按 deb 自带 Section 分类）</option>';
+               DEFAULT_UPLOAD_CAT + '/）</option>';
     allCategories().forEach(function (c) {
       if (c.slug === DEFAULT_UPLOAD_CAT) return;
       html += '<option value="' + esc(c.slug) + '">' + esc(c.name) + '</option>';

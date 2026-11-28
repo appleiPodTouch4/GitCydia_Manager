@@ -46,6 +46,8 @@ FIELD_ORDER = [
 #   rootless → 文件写在 /var/jb 下（iOS 15+ 的 /private/preboot 引导根）
 #   roothide → 文件写在随机 jbroot（/var/containers/Bundle/Application/.jbroot-xxx），
 #              deb 里的路径看着和 rootful 一样，靠 .jbroot 标记 + 架构区分
+# 根目录（debs/ 下没进分类文件夹）的包归到这个分类
+UNCATEGORIZED_SLUG = "uncategorized"
 JB_LABELS = {
     "rootful": "Rootful",
     "rootless": "Rootless",
@@ -475,6 +477,11 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
     categories = merge_categories(load_categories(repo_cfg), discovered)
     cat_names = {c["slug"]: c["name"] for c in categories}
 
+    # 直接放在 debs/ 根目录、没进任何分类文件夹的包，统一算「未分类」。
+    # 不能用 deb 自带的 Section：那是打包作者写的（比如「杂七杂八」），
+    # 会凭空多出一堆源里没有的分类，也没法在面板里管理。
+    root_section = cat_names.get(UNCATEGORIZED_SLUG) or "未分类"
+
     for deb_path in deb_files:
         rel_path = deb_path.relative_to(ROOT).as_posix()
         cat_slug, _raw = dir_category(deb_path, debs_dir)
@@ -532,15 +539,17 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
         if not fields.get("Maintainer"):
             fields["Maintainer"] = repo_cfg.get("maintainer", "unknown <unknown@example.com>")
 
-        # Section 优先级：显式覆盖 > 所在目录 > control 自带 > 源默认
+        # Section 只由「所在目录」决定：
+        # 手动覆盖 > 手动指定分类 > 所在目录名 > 根目录（未分类）
+        # 刻意不读 control 自带的 Section，避免原作者的分类污染源的目录结构
         if override.get("section"):
             fields["Section"] = override["section"]
         elif override.get("category") and slugify_category(override["category"]) in cat_names:
             fields["Section"] = cat_names[slugify_category(override["category"])]
         elif cat_slug:
             fields["Section"] = cat_names.get(cat_slug) or prettify_category(cat_slug)
-        if not fields.get("Section"):
-            fields["Section"] = repo_cfg.get("section", "Tweaks")
+        else:
+            fields["Section"] = root_section
 
         # 文件信息
         blob = deb_path.read_bytes()

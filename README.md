@@ -162,16 +162,20 @@ Token 只存在本机浏览器的 localStorage，不会发给任何第三方，�
 
 ```
 debs/
-├── com.example.loose.deb     → 用 control 里自带的 Section，没写则用源的默认分类
 ├── uncategorized/            → 上传的默认落点，Section = 未分类
+│   └── com.example.x.deb     → Section = 未分类
 ├── tweaks/
 │   └── com.example.a.deb     → Section = Tweaks
-└── themes/
-    └── com.example.b.deb     → Section = Themes
+├── themes/
+│   └── com.example.b.deb     → Section = Themes
+└── com.example.loose.deb     → 没进分类文件夹，同样算「未分类」
 ```
 
-`Section` 的取值优先级：**`packages.json` 的 `section` 覆盖 > 所在目录 > deb 自带 Section > 源默认分类**。
-所以只要把包装进子目录，就会强制归到你指定的分类，不会被 control 里的旧值带跑。
+`Section` 的取值优先级：**`packages.json` 的 `section` 覆盖 > 所在目录 > 根目录（未分类）**。
+
+**deb 自带的 `Section` 不再参与判定**。很多包喜欢在 control 里写「杂七杂八」「插件」之类的分类，
+如果沿用它，源里就会凭空多出一堆你没法管理的分类。现在分类完全由目录决定，
+根目录下的包一律显示为「未分类」，想分类就把它拖进对应文件夹。
 
 ### 自定义分类名称
 
@@ -349,7 +353,7 @@ GitHub Pages 对私有仓库的支持取决于账户套餐，且 Pages 站点通
 证书还没签发完。刚绑定的域名 GitHub 要申请 Let's Encrypt 证书，最长 1 小时。等绑定状态显示「证书已签发」再勾选。用了 CAA 记录的话，必须有一条值为 `letsencrypt.org`。
 
 **分类不生效 / 插件跑到别的分类里**
-按优先级排查：① `config/packages.json` 里这个包有没有写 `section`，它会盖掉目录分类；② deb 是不是还放在 `debs/` 根目录（根目录用 control 自带的 Section）；③ 改完目录后有没有重新触发构建。用 `python3 scripts/build_repo.py` 本地跑一次，控制台会按分类列出每个目录下有几个包。
+按优先级排查：① `config/packages.json` 里这个包有没有写 `section`，它会盖掉目录分类；② deb 是不是还放在 `debs/` 根目录（根目录一律算「未分类」，不进你自己建的分类）；③ 改完目录后有没有重新触发构建。用 `python3 scripts/build_repo.py` 本地跑一次，控制台会按分类列出每个目录下有几个包。
 
 **目录名能不能用中文**
 不建议。目录名会进入 `Filename`，Cydia 下载时对非 ASCII 路径处理不稳定。中文只放在 `categories` 的 `name`（显示名）里，目录保持英文小写。
