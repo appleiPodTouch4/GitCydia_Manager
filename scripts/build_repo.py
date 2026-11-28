@@ -60,6 +60,46 @@ JB_DESC = {
     "roothide": "装在随机 jbroot，反检测方案",
     "unknown": "无法从 deb 判断，需手动指定",
 }
+
+
+# --------------------------------------------------------------------------
+# iOS 版本要求：从 Depends 里的 firmware (...) 抽出来
+#   Depends: mobilesubstrate, firmware (>= 15.0), preferenceloader
+# → 最低 15.0；firmware (<< 18.0) 这种是「不含 18.0」的上限
+# --------------------------------------------------------------------------
+FW_RE = re.compile(r"firmware\s*\(\s*(>=|<=|>>|<<|=|>|<)\s*([0-9][0-9.]*)\s*\)", re.I)
+
+
+def ver_tuple(text: str) -> tuple[int, int, int]:
+    parts = [p for p in str(text or "").strip().rstrip(".").split(".") if p.isdigit()]
+    while len(parts) < 3:
+        parts.append("0")
+    return (int(parts[0]), int(parts[1]), int(parts[2]))
+
+
+def parse_firmware_range(depends: str) -> dict:
+    """返回 {'min': '15.0'|'', 'max': '18.0'|'', 'max_strict': bool}"""
+    lo, hi, hi_strict = "", "", False
+    for op, ver in FW_RE.findall(depends or ""):
+        ver = ver.rstrip(".")
+        if op in (">=", ">", ">>", "="):
+            if not lo or ver_tuple(ver) > ver_tuple(lo):
+                lo = ver
+        else:
+            if not hi or ver_tuple(ver) < ver_tuple(hi):
+                hi, hi_strict = ver, op in ("<<", "<")
+    return {"min": lo, "max": hi, "max_strict": hi_strict,
+            "text": firmware_text(lo, hi, hi_strict)}
+
+
+def firmware_text(lo: str, hi: str, hi_strict: bool) -> str:
+    if lo and hi:
+        return f"iOS {lo} ~ {'< ' if hi_strict else '≤ '}{hi}"
+    if lo:
+        return f"iOS ≥ {lo}"
+    if hi:
+        return f"iOS {'< ' if hi_strict else '≤ '}{hi}"
+    return ""
 # 会出现在根目录的顶层目录名，用来判断「是否直接装在系统根」
 ROOT_TOPS = {
     "Library", "usr", "Applications", "System", "bin", "sbin", "etc",
@@ -571,6 +611,8 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
         if jb_type != "unknown":
             fields["Jailbreak"] = jb_type
 
+        fw = parse_firmware_range(fields.get("Depends", ""))
+
         entries.append({
             "identifier": identifier,
             "fields": fields,
@@ -596,6 +638,10 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
             "downloadUrl": url_join(base_url, rel_path),
             "depictionUrl": fields["Depiction"],
             "depends": fields.get("Depends", ""),
+            "iosMin": fw["min"],
+            "iosMax": fw["max"],
+            "iosMaxStrict": fw["max_strict"],
+            "iosText": fw["text"],
             "depictionSource": depiction,
             "featured": bool(override.get("featured")),
             "hidden": False,
@@ -640,6 +686,110 @@ def build_release(repo_cfg: dict, base_url: str, files: list[Path], public: Path
     return "\n".join(lines) + "\n"
 
 
+DEPICTION_COMPAT_JS = """<script>
+/* 兼容性提示：拿 UA 里的 iOS 版本和本包 firmware 要求做实时比对。
+   越狱类型浏览器读不到，所以让用户点一次（存在 localStorage，下次自动记住）。
+   这段跑在 Sileo / Cydia 的描述页 WebView 里，纯前端，不联网。 */
+(function () {
+  var box = document.getElementById('compat');
+  if (!box) return;
+
+  var MIN = box.getAttribute('data-min') || '';
+  var MAX = box.getAttribute('data-max') || '';
+  var STRICT = box.getAttribute('data-maxstrict') === '1';
+  var PKGJB = box.getAttribute('data-jb') || 'unknown';
+  var JBN = { rootful: 'Rootful', rootless: 'Rootless', roothide: 'RootHide' };
+  var KEY = 'gc.jbtype';
+
+  function vt(s) {
+    var a = String(s || '').split('.');
+    return [parseInt(a[0], 10) || 0, parseInt(a[1], 10) || 0, parseInt(a[2], 10) || 0];
+  }
+  function cmp(a, b) {
+    for (var i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] < b[i] ? -1 : 1; }
+    return 0;
+  }
+  function detectIos() {
+    var ua = navigator.userAgent || '';
+    var m = ua.match(/OS (\\d+)[._](\\d+)(?:[._](\\d+))? like Mac OS X/);
+    if (!m) return null;
+    return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3] || '0', 10)];
+  }
+  function saved() {
+    try { return localStorage.getItem(KEY) || ''; } catch (e) { return ''; }
+  }
+
+  /* 把 firmware 约束拼成一句人话，例如「iOS ≥ 15.0」「iOS 16.0 ~ < 18.0」 */
+  var RANGE = MIN
+    ? (MAX ? 'iOS ' + MIN + ' ~ ' + (STRICT ? '< ' : '≤ ') + MAX : 'iOS ≥ ' + MIN)
+    : (MAX ? 'iOS ' + (STRICT ? '< ' : '≤ ') + MAX : '');
+
+  var ios = detectIos();
+  var osTxt = '';
+  var cls = 'warn';
+
+  if (!ios) {
+    osTxt = '❓ 读不到你的系统版本' + (RANGE ? '（本包要求 ' + RANGE + '）' : '');
+  } else {
+    var cur = 'iOS ' + ios[0] + '.' + ios[1];
+    if (MIN && cmp(ios, vt(MIN)) < 0) {
+      cls = 'bad';
+      osTxt = '⚠️ 系统版本：' + cur + ' · 需要 ' + RANGE + '，不兼容';
+    } else if (MAX && (cmp(ios, vt(MAX)) > 0 || (STRICT && cmp(ios, vt(MAX)) === 0))) {
+      cls = 'bad';
+      osTxt = '⚠️ 系统版本：' + cur + ' · 仅支持 ' + RANGE + '，不兼容';
+    } else if (!MIN && !MAX) {
+      osTxt = '🤔 系统版本：' + cur + ' · 作者没声明支持的 iOS 版本';
+    } else {
+      cls = 'ok';
+      osTxt = '😀 系统版本：' + cur + ' · 兼容该软件包';
+    }
+  }
+
+  function render() {
+    var mine = saved();
+    var mismatch = PKGJB !== 'unknown' && !!mine && mine !== PKGJB;
+    var html = '<span class="cl">' + osTxt + '</span>';
+
+    if (PKGJB === 'unknown') {
+      html += '<span class="cl">本包没有标注越狱类型</span>';
+    } else if (!mine) {
+      html += '<span class="cl">你的越狱类型还没选，选一次会记住</span>';
+    } else if (!mismatch) {
+      html += '<span class="cl">越狱类型：' + JBN[mine] + ' · 与本包一致</span>';
+    } else {
+      html += '<span class="cl">⚠️ 越狱类型：你是 ' + JBN[mine] + '，本包是 ' +
+              JBN[PKGJB] + '，可能装不上或装了没效果</span>';
+    }
+
+    if (PKGJB !== 'unknown') {
+      html += '<div class="pick"><span>我的越狱：</span>';
+      var opts = ['rootless', 'rootful', 'roothide'];
+      for (var i = 0; i < opts.length; i++) {
+        html += '<button type="button" data-k="' + opts[i] + '" aria-pressed="' +
+                (mine === opts[i]) + '">' + JBN[opts[i]] + '</button>';
+      }
+      html += '</div>';
+    }
+
+    box.className = 'compat ' + (cls === 'bad' ? 'bad' : (mismatch ? 'warn' : cls));
+    box.innerHTML = html;
+
+    var btns = box.querySelectorAll('.pick button');
+    for (var j = 0; j < btns.length; j++) {
+      btns[j].onclick = function () {
+        try { localStorage.setItem(KEY, this.getAttribute('data-k')); } catch (e) {}
+        render();
+      };
+    }
+  }
+
+  render();
+})();
+</script>
+"""
+
+
 def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
     esc = html.escape
     shots = "".join(
@@ -655,6 +805,19 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
     if jb_type != "unknown":
         jb_row = (f'    <div class="gr"><span>环境</span><b>{esc(JB_LABELS[jb_type])}'
                   f' · {esc(JB_DESC[jb_type])}</b></div>\n')
+
+    # 兼容性提示条：先把静态结论写进去（没有 JS 的老客户端也能看到要求），
+    # 再由页内脚本用 UA 读出当前系统版本做实时比对。
+    fallback = esc(entry.get("iosText") or "作者未声明支持的 iOS 版本")
+    compat = (
+        f'  <div class="compat" id="compat" data-min="{esc(entry.get("iosMin", ""))}"'
+        f' data-max="{esc(entry.get("iosMax", ""))}"'
+        f' data-maxstrict="{"1" if entry.get("iosMaxStrict") else "0"}"'
+        f' data-jb="{esc(jb_type)}">\n'
+        f'    <span class="cl">⏳ 正在检测你的系统版本…</span>\n'
+        f'    <span class="cl">{fallback}</span>\n'
+        f'  </div>\n'
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -695,11 +858,35 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
     margin-top: 14px; background: {accent}; color: #fff;
     font-weight: 600; text-decoration: none; font-size: 14.5px;
   }}
+  .compat {{
+    border-radius: 12px; padding: 11px 14px; margin-bottom: 12px;
+    background: #1c1c1e; color: #98989d; font-size: 13px; line-height: 1.5;
+  }}
+  .compat .cl {{ display: block; }}
+  .compat.ok {{ background: rgba(48,209,88,0.15); color: #30d158; }}
+  .compat.bad {{ background: rgba(255,69,58,0.15); color: #ff453a; }}
+  .compat.warn {{ background: rgba(255,159,10,0.15); color: #ff9f0a; }}
+  .compat .pick {{
+    margin-top: 7px; font-size: 11.5px; opacity: .9;
+    display: -webkit-box; display: flex; -webkit-box-align: center; align-items: center;
+    gap: 6px; -webkit-flex-wrap: wrap; flex-wrap: wrap;
+  }}
+  .compat .pick button {{
+    font-family: inherit; font-size: 11.5px; padding: 3px 9px; border-radius: 8px;
+    border: 1px solid currentColor; background: transparent; color: inherit;
+  }}
+  .compat .pick button[aria-pressed="true"] {{ background: rgba(255,255,255,0.22); font-weight: 600; }}
+  .compat .pick button:active {{ opacity: .65; }}
   @media (prefers-color-scheme: light) {{
     body {{ background: #f5f5f7; color: #1d1d1f; }}
     .icon {{ background: #fff; }}
     .ver {{ color: #6e6e73; }}
     .grid, .card {{ background: #fff; }}
+    .compat {{ background: #fff; }}
+    .compat.ok {{ color: #1f8f3e; }}
+    .compat.bad {{ color: #d70015; }}
+    .compat.warn {{ color: #a85a00; }}
+    .compat .pick button[aria-pressed="true"] {{ background: rgba(0,0,0,0.10); }}
     .grid .gr {{ border-bottom-color: rgba(0,0,0,0.06); }}
     .grid .gr span {{ color: #6e6e73; }}
     .card h2 {{ color: #86868b; }}
@@ -714,19 +901,19 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
     <div class="ver">{esc(entry['identifier'])} · v{esc(entry['version'])}</div>
   </div>
 
+{compat}
   <div class="grid">
     <div class="gr"><span>作者</span><b>{esc(entry['author'] or '未知')}</b></div>
     <div class="gr"><span>大小</span><b>{esc(entry['sizeText'])}</b></div>
     <div class="gr"><span>架构</span><b>{esc(entry['architecture'])}</b></div>
 {jb_row}    <div class="gr"><span>分类</span><b>{esc(entry['section'])}</b></div>
   </div>
-
   <div class="card"><h2>介绍</h2><div class="body">{body_html or esc(entry['summary'])}</div></div>
   {'<div class="card"><h2>截图</h2>' + shots + '</div>' if shots else ''}
   {'<div class="card"><h2>更新日志</h2><div class="body">' + changelog_html + '</div></div>' if changelog_html else ''}
   {'<div class="card"><h2>依赖</h2><div class="body">' + esc(entry['depends']) + '</div></div>' if entry['depends'] else ''}
   <a class="btn" href="{esc(entry['downloadUrl'])}">下载 .deb</a>
-</body>
+{DEPICTION_COMPAT_JS}</body>
 </html>
 """
 
@@ -755,6 +942,7 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
                                     item["section"], item["author"]]).lower())
         jb = item.get("jailbreak", "unknown")
         jb_badge = f'<span class="jb jb-{jb}">{esc(JB_LABELS[jb])}</span>'
+        ios_meta = (" · " + esc(item["iosText"])) if item.get("iosText") else ""
         cards.append(f"""
       <li class="pkg" data-s="{search_blob}" data-cat="{esc(item['section'])}" data-jb="{esc(jb)}">
         <div class="pkg-ico">{icon_html}</div>
@@ -765,7 +953,7 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
           </div>
           <div class="pkg-id">{esc(item['identifier'])}</div>
           <div class="pkg-desc">{summary}</div>
-          <div class="pkg-meta">{esc(item['section'])} · {esc(item['architecture'])} · {esc(item['sizeText'])}</div>
+          <div class="pkg-meta">{esc(item['section'])} · {esc(item['architecture'])} · {esc(item['sizeText'])}{ios_meta}</div>
         </div>
         <a class="pkg-go" href="{esc(item['depictionUrl'])}" aria-label="查看详情">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
