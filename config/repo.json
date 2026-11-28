@@ -1,12 +1,12 @@
 {
-  "name": "My Cydia Repo",
-  "description": "一个基于 GitHub Pages 自动构建的 Cydia / Sileo 插件源",
+  "name": "MrY0000's Repo",
+  "description": "MrY0000's Repo",
   "icon": "icons/repo.png",
   "banner": "",
   "baseUrl": "",
   "customDomain": "apt.20090126.xyz",
   "maintainer": "YourName <you@example.com>",
-  "author": "YourName",
+  "author": "MrY0000",
   "section": "Tweaks",
   "categories": [],
   "architectures": [
