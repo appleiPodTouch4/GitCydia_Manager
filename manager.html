@@ -2890,29 +2890,29 @@
   }
 
   function batchMove(paths, slug) {
-    var n = 0;
+    var items = paths.map(function (p) {
+      var d = (state.debs || []).filter(function (x) { return x.path === p; })[0];
+      return d ? { path: d.path, name: d.name } : null;
+    }).filter(Boolean);
+    if (!items.length) { toast('没找到要移动的文件，先刷新一下', 'warn'); return; }
+
+    setStatus('catStatus', '正在移动 ' + items.length + ' 个插件…', '');
     /* 目标分类的目录不一定存在（git 不存空目录），先补一个占位再搬 */
     var ready = slug ? ensureCatDir(slug).catch(function () {}) : Promise.resolve();
 
-    function step() {
-      if (n >= paths.length) {
-        toast('已移动 ' + paths.length + ' 个插件', 'ok');
+    ready
+      .then(function () { return moveDebs(items, slug); })
+      .then(function (moves) {
+        toast('已移动 ' + moves.length + ' 个插件', 'ok');
         setStatus('catStatus', '', '');
         fb.sel = [];
         refreshAll(true);
-        return;
-      }
-      var p = paths[n++];
-      var e = entryOfPath(p);
-      if (!e) { step(); return; }
-      setStatus('catStatus', '正在移动 ' + n + '/' + paths.length + '…', '');
-      moveDeb(e, slug).then(step).catch(function (err) {
+      })
+      .catch(function (err) {
         setStatus('catStatus', '移动失败：' + err.message, 'bad');
         toast('移动失败：' + err.message, 'bad');
         refreshAll(true);
       });
-    }
-    ready.then(step);
   }
 
   /* ------------------------------------------------------------------ */
@@ -3452,23 +3452,75 @@
   }
 
   /* 把 deb 移动到另一个分类目录：先写入新路径，再删除旧文件 */
-  function moveDeb(entry, slug) {
-    var src = entry.deb.path;
-    var target = 'debs/' + (slug ? slug + '/' : '') + entry.deb.name;
-    if (target === src) return Promise.resolve(target);
+  /* 移动 = 在 git 树里改路径，全程不下载 deb 内容。
+     旧实现用 Contents API 读 content 再写回去，但 GitHub 对 >1MB 的文件
+     只返回空 content（encoding: none），所以稍微大点的包全都报「读取原始 deb 失败」。
+     现在改走 Git Data API：一次 tree 提交可以搬任意多个文件。 */
+  function moveDebs(items, slug) {
+    var branch = state.cfg.branch;
+    var headSha = null, baseTree = null;
 
-    return api('GET', '/contents/' + encPath(src) + '?ref=' + encodeURIComponent(state.cfg.branch))
-      .then(function (data) {
-        if (!data || !data.content) throw new Error('读取原始 deb 失败');
-        var b64 = String(data.content).replace(/\s+/g, '');
-        return getFileMeta(target).then(function (existing) {
-          if (existing) throw new Error('目标位置已有同名文件：' + target);
-          return putFile(target, b64, 'move: ' + src + ' -> ' + target, null, true);
-        }).then(function () {
-          return delFile(src, data.sha, 'move away: ' + src);
-        });
+    return api('GET', '/git/ref/heads/' + branch)
+      .then(function (ref) {
+        if (!ref || !ref.object) throw new Error('读不到分支 ' + branch + ' 的最新提交');
+        headSha = ref.object.sha;
+        return api('GET', '/git/commits/' + headSha);
       })
-      .then(function () { return target; });
+      .then(function (commit) {
+        baseTree = commit.tree.sha;
+        return api('GET', '/git/trees/' + baseTree + '?recursive=1');
+      })
+      .then(function (tree) {
+        var shaByPath = {};
+        (tree.tree || []).forEach(function (t) {
+          if (t.type === 'blob') shaByPath[t.path] = t.sha;
+        });
+
+        function shaOf(path) {
+          if (shaByPath[path]) return Promise.resolve(shaByPath[path]);
+          return api('GET', '/contents/' + encPath(path) + '?ref=' + encodeURIComponent(branch))
+            .then(function (d) { return d && d.sha; });
+        }
+
+        return Promise.all(items.map(function (it) {
+          var target = 'debs/' + (slug ? slug + '/' : '') + it.name;
+          if (target === it.path) return null;
+          if (shaByPath[target]) return Promise.reject(new Error('目标位置已有同名文件：' + target));
+          return shaOf(it.path).then(function (sha) {
+            if (!sha) throw new Error('仓库里找不到这个文件了：' + it.path + '（刷新一下再试）');
+            return { src: it.path, target: target, sha: sha };
+          });
+        })).then(function (list) {
+          var moves = list.filter(Boolean);
+          if (!moves.length) return [];
+
+          var ops = [];
+          moves.forEach(function (m) {
+            ops.push({ path: m.src, mode: '100644', type: 'blob', sha: null });
+            ops.push({ path: m.target, mode: '100644', type: 'blob', sha: m.sha });
+          });
+
+          return api('POST', '/git/trees', { base_tree: baseTree, tree: ops })
+            .then(function (t) {
+              return api('POST', '/git/commits', {
+                message: 'move ' + moves.length + ' file(s) -> debs/' + (slug || '(root)'),
+                tree: t.sha,
+                parents: [headSha]
+              });
+            })
+            .then(function (c) {
+              return api('PATCH', '/git/refs/heads/' + branch, { sha: c.sha, force: false });
+            })
+            .then(function () { return moves; });
+        });
+      });
+  }
+
+  function moveDeb(entry, slug) {
+    return moveDebs([{ path: entry.deb.path, name: entry.deb.name }], slug)
+      .then(function (moves) {
+        return moves.length ? moves[0].target : entry.deb.path;
+      });
   }
 
   /* ------------------------------------------------------------------ */
