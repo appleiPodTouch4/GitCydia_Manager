@@ -23,6 +23,7 @@ import lzma
 import os
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tarfile
@@ -59,6 +60,13 @@ JB_DESC = {
     "rootless": "装在 /var/jb，iOS 15+ 主流方案",
     "roothide": "装在随机 jbroot，反检测方案",
     "unknown": "无法从 deb 判断，需手动指定",
+}
+# 32 / 64 位：读 deb 里可执行文件的 Mach-O 头得出，与越狱环境无关
+BITS_LABELS = {
+    "32": "纯 32 位",
+    "64": "64 位",
+    "universal": "通用 32+64",
+    "unknown": "未识别",
 }
 
 
@@ -175,6 +183,129 @@ def read_deb_control(deb_path: Path) -> str:
     raise ValueError(f"{deb_path.name}: control 文件缺失")
 
 
+# --------------------------------------------------------------------------
+# 架构识别（读 deb 里真实的 Mach-O 头，不看 control 的 Architecture）
+# --------------------------------------------------------------------------
+# control 里的 Architecture 只代表「越狱环境」（iphoneos-arm = rootful 传统 /
+# iphoneos-arm64 = rootless），跟 32/64 位没有必然关系：很多 64 位 rootful 包
+# 写的也是 iphoneos-arm。要区分 32 位老包，只能看可执行文件里的 CPU 类型。
+
+ARM32_SUBTYPES = {
+    5: "armv4t", 6: "armv6", 7: "armv5", 8: "xscale",
+    9: "armv7", 10: "armv7f", 11: "armv7s", 12: "armv7k",
+    13: "armv8", 14: "armv6m", 15: "armv7m", 16: "armv7em",
+}
+BITS32 = {"armv4t", "armv5", "armv6", "armv6m", "armv7", "armv7f",
+          "armv7s", "armv7k", "armv7m", "armv7em", "armv8", "arm64_32"}
+BITS64 = {"arm64", "arm64e"}
+
+# 明显不是可执行文件的扩展名，扫 data.tar 时直接跳过，省得白读
+SKIP_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".pdf", ".svg",
+    ".plist", ".strings", ".json", ".html", ".htm", ".css", ".js", ".txt",
+    ".md", ".xml", ".yml", ".yaml", ".db", ".sqlite", ".zip", ".ttf", ".otf",
+    ".woff", ".woff2", ".car", ".nib", ".pngx", ".mov", ".mp4", ".mp3", ".caf",
+}
+
+
+def _arch_from_cpu(cputype: int, subtype: int) -> str:
+    sub = subtype & 0x00FFFFFF
+    if cputype == 12:                      # CPU_TYPE_ARM
+        return ARM32_SUBTYPES.get(sub, "armv7")
+    if cputype == 0x0100000C:              # CPU_TYPE_ARM64
+        return "arm64e" if sub == 2 else "arm64"
+    if cputype == 0x0200000C:              # CPU_TYPE_ARM64_32（指针 32 位）
+        return "arm64_32"
+    if cputype == 7:
+        return "i386"
+    if cputype == 0x01000007:
+        return "x86_64"
+    return ""
+
+
+def macho_archs(head: bytes) -> set[str]:
+    """从文件头解析 Mach-O（含 fat 通用二进制）里包含的 CPU 架构。"""
+    if len(head) < 8:
+        return set()
+    magic = head[:4]
+    if magic in (b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf"):
+        endian, fat64 = ">", magic == b"\xca\xfe\xba\xbf"
+    elif magic in (b"\xbe\xba\xfe\xca", b"\xbf\xba\xfe\xca"):
+        endian, fat64 = "<", magic == b"\xbf\xba\xfe\xca"
+    elif magic == b"\xce\xfa\xed\xfe":
+        endian, fat64 = "<", False
+    elif magic == b"\xfe\xed\xfa\xce":
+        endian, fat64 = ">", False
+    elif magic == b"\xcf\xfa\xed\xfe":
+        endian, fat64 = "<", True
+    elif magic == b"\xfe\xed\xfa\xcf":
+        endian, fat64 = ">", True
+    else:
+        return set()
+
+    if magic in (b"\xce\xfa\xed\xfe", b"\xfe\xed\xfa\xce",
+                 b"\xcf\xfa\xed\xfe", b"\xfe\xed\xfa\xcf"):
+        cputype, subtype = struct.unpack(endian + "II", head[4:12])
+        one = _arch_from_cpu(cputype, subtype)
+        return {one} if one else set()
+    nfat = struct.unpack(endian + "I", head[4:8])[0]
+    entry = 32 if fat64 else 20
+    out = set()
+    for i in range(min(nfat, 32)):
+        off = 8 + i * entry
+        if off + 12 > len(head):
+            break
+        cputype, subtype = struct.unpack(endian + "II", head[off:off + 8])
+        one = _arch_from_cpu(cputype, subtype)
+        if one:
+            out.add(one)
+    return out
+
+
+def arch_summary(bin_files, control_arch: str = "") -> dict:
+    """把架构信息归纳成 32/64/通用，给面板和源索引用。
+
+    bin_files 是 [(文件大小, {架构...}), ...]。判断原则：
+      1. 有任何一个文件本身就是 32+64 的通用二进制 → 通用；
+      2. 否则看「最大的那个可执行文件」——包里常混着 32 位的辅助小工具
+         （比如 CoolBooter 的 helpers），按最大文件算才不会被它们带偏；
+      3. 包里没有可执行文件（主题、字体、补丁）→ 只能按环境字段猜。
+    """
+    files = [(size, set(a)) for size, a in (bin_files or []) if a]
+    if files:
+        idx = max(range(len(files)), key=lambda i: files[i][0])
+        size, archs = files[idx]
+        others = [f for i, f in enumerate(files) if i != idx]
+        has32 = any(a in BITS32 for a in archs)
+        has64 = any(a in BITS64 for a in archs)
+
+        universal = has32 and has64
+        if not universal:
+            # 主体是单一架构，但包里还有另一架构的「大块头」组件（≥ 主体一半体积）
+            # 也算通用；CoolBooter 那种 200KB 小工具带 arm64 切片的不算。
+            other = BITS64 if has32 else BITS32
+            universal = any(
+                s >= size * 0.5 and any(a in other for a in arcs) for s, arcs in others
+            )
+
+        if universal:
+            tags = sorted({a for _s, arcs in files for a in arcs})
+            return {"bits": "universal",
+                    "archText": "通用 32+64 · " + " · ".join(tags),
+                    "archs": tags}
+
+        tags = sorted({a for _s, arcs in files for a in arcs})
+        bits = "64" if has64 else "32"
+        text = ("64 位" if has64 else "32 位") + " · " + " · ".join(sorted(archs))
+        return {"bits": bits, "archText": text, "archs": tags}
+
+    # 包里没有可执行文件：只能按 control 的 Architecture 粗猜
+    ctl = (control_arch or "").strip().lower()
+    if "arm64" in ctl:
+        return {"bits": "64", "archText": "64 位（按环境推断）", "archs": []}
+    return {"bits": "unknown", "archText": "未识别", "archs": []}
+
+
 def _open_data_tar(name: str, blob: bytes):
     """按压缩后缀打开 data.tar，尽量走流式解压（大包不整体读进内存）。"""
     key = name.rsplit(".", 1)[-1].lower()
@@ -194,7 +325,8 @@ def scan_deb_layout(deb_path: Path) -> dict:
 
     不保存完整文件清单，避免大包（几百兆）把内存吃满。
     """
-    flags = {"rootless": False, "roothide": False, "root_level": False, "files": 0}
+    flags = {"rootless": False, "roothide": False, "root_level": False,
+             "files": 0, "bin_files": [], "binaries": 0}
     try:
         data = deb_path.read_bytes()
     except OSError:
@@ -224,9 +356,22 @@ def scan_deb_layout(deb_path: Path) -> dict:
                 flags["roothide"] = True
             if name == "var/jb" or name.startswith("var/jb/"):
                 flags["rootless"] = True
-                break  # rootless 已确定，不用再往下读
             if name.split("/", 1)[0] in ROOT_TOPS:
                 flags["root_level"] = True
+
+            # 只读可执行文件的开头，识别 32/64 位（看图/字体/plist 没意义）
+            if not info.isfile() or info.size < 16:
+                continue
+            if os.path.splitext(name.rsplit("/", 1)[-1])[1].lower() in SKIP_EXTS:
+                continue
+            fh = tf.extractfile(info)
+            if fh is None:
+                continue
+            head = fh.read(4096)
+            found = macho_archs(head)
+            if found:
+                flags["binaries"] += 1
+                flags["bin_files"].append((info.size, frozenset(found)))
     return flags
 
 
@@ -558,6 +703,19 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
             print(f"!! {deb_path.name}: 判断不出越狱环境，可在面板里手动指定",
                   file=sys.stderr)
 
+        # 32 / 64 位：看 data.tar 里真实 Mach-O 的 CPU 类型，
+        # control 的 Architecture 只说明越狱环境，不能拿来判断位数。
+        arch = arch_summary(layout.get("bin_files") or [],
+                            control.get("Architecture", ""))
+        forced_bits = str(override.get("bits") or "").strip().lower()
+        if forced_bits in ("32", "64", "universal"):
+            arch = {"bits": forced_bits, "archs": arch["archs"],
+                    "archText": {"32": "32 位", "64": "64 位",
+                                 "universal": "通用 32+64"}[forced_bits] + "（手动指定）"}
+        if arch["bits"] == "unknown":
+            print(f"!! {deb_path.name}: 认不出 32/64 位（包里没有可执行文件）",
+                  file=sys.stderr)
+
         summary, body = split_description(control.get("Description", ""))
         summary = override.get("summary") or summary
         body = override.get("description") or body
@@ -632,6 +790,9 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
             "jailbreakLabel": JB_LABELS[jb_type],
             "author": fields.get("Author") or fields.get("Maintainer", ""),
             "architecture": fields.get("Architecture", "iphoneos-arm"),
+            "bits": arch["bits"],
+            "archText": arch["archText"],
+            "archs": arch["archs"],
             "size": len(blob),
             "sizeText": human_size(len(blob)),
             "filename": rel_path,
@@ -905,7 +1066,7 @@ def render_depiction(entry: dict, repo_cfg: dict, accent: str) -> str:
   <div class="grid">
     <div class="gr"><span>作者</span><b>{esc(entry['author'] or '未知')}</b></div>
     <div class="gr"><span>大小</span><b>{esc(entry['sizeText'])}</b></div>
-    <div class="gr"><span>架构</span><b>{esc(entry['architecture'])}</b></div>
+    <div class="gr"><span>架构</span><b>{esc(entry['architecture'])} · {esc(entry.get('archText') or BITS_LABELS['unknown'])}</b></div>
 {jb_row}    <div class="gr"><span>分类</span><b>{esc(entry['section'])}</b></div>
   </div>
   <div class="card"><h2>介绍</h2><div class="body">{body_html or esc(entry['summary'])}</div></div>
@@ -923,6 +1084,7 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
     esc = html.escape
     repo_url = base_url.rstrip("/")
     encoded = repo_url.replace("://", "%3A%2F%2F").replace("/", "%2F")
+    hide32 = repo_cfg.get("hide32", True) is not False
 
     cards = []
     for item in entries:
@@ -942,18 +1104,23 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
                                     item["section"], item["author"]]).lower())
         jb = item.get("jailbreak", "unknown")
         jb_badge = f'<span class="jb jb-{jb}">{esc(JB_LABELS[jb])}</span>'
+        bits = item.get("bits", "unknown")
+        bits_badge = f'<span class="bits bits-{bits}">{esc(BITS_LABELS.get(bits, bits))}</span>'
+        # 纯 32 位包默认不进 Packages，Sileo / Cydia 里看不到，网页仍然列出来
+        hidden_32 = hide32 and bits == "32"
+        off_note = '<span class="bits-off">· 不在源索引</span>' if hidden_32 else ""
         ios_meta = (" · " + esc(item["iosText"])) if item.get("iosText") else ""
         cards.append(f"""
-      <li class="pkg" data-s="{search_blob}" data-cat="{esc(item['section'])}" data-jb="{esc(jb)}">
+      <li class="pkg" data-s="{search_blob}" data-cat="{esc(item['section'])}" data-jb="{esc(jb)}" data-bits="{esc(bits)}">
         <div class="pkg-ico">{icon_html}</div>
         <div class="pkg-body">
           <div class="pkg-top">
             <span class="pkg-name">{esc(item['name'])}</span>
-            <span class="pkg-ver">{esc(item['version'])}</span>{jb_badge}
+            <span class="pkg-ver">{esc(item['version'])}</span>{jb_badge}{bits_badge}
           </div>
           <div class="pkg-id">{esc(item['identifier'])}</div>
           <div class="pkg-desc">{summary}</div>
-          <div class="pkg-meta">{esc(item['section'])} · {esc(item['architecture'])} · {esc(item['sizeText'])}{ios_meta}</div>
+          <div class="pkg-meta">{esc(item['section'])} · {esc(item['archText'])} · {esc(item['sizeText'])}{ios_meta} {off_note}</div>
         </div>
         <a class="pkg-go" href="{esc(item['depictionUrl'])}" aria-label="查看详情">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5l7 7-7 7"/></svg>
@@ -1001,6 +1168,25 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
             )
         jb_chips_html = '<div class="chips chips-env" id="envchips">' + "".join(jb_chips) + "</div>"
 
+    # 架构筛选条：32 / 64 / 通用
+    bits_counts: dict[str, int] = {}
+    for item in entries:
+        key = item.get("bits", "unknown")
+        bits_counts[key] = bits_counts.get(key, 0) + 1
+    bits_chips_html = ""
+    if len(bits_counts) > 1:
+        bits_order = [k for k in ("64", "universal", "32", "unknown") if k in bits_counts]
+        bits_chips = [
+            f'<button type="button" class="chip active" data-bits="" onclick="pickBits(this)">'
+            f'全部位数<b>{len(entries)}</b></button>'
+        ]
+        for key in bits_order:
+            bits_chips.append(
+                f'<button type="button" class="chip" data-bits="{key}" onclick="pickBits(this)">'
+                f'{esc(BITS_LABELS.get(key, key))}<b>{bits_counts[key]}</b></button>'
+            )
+        bits_chips_html = '<div class="chips chips-env" id="bitchips">' + "".join(bits_chips) + "</div>"
+
     update_time = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M")
 
     links_html = "".join(
@@ -1017,6 +1203,7 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         "{{CATEGORY_COUNT}}": str(len(grouped)),
         "{{CHIPS}}": chips_html,
         "{{ENV_CHIPS}}": jb_chips_html,
+        "{{BITS_CHIPS}}": bits_chips_html,
         "{{UPDATED}}": update_time,
         "{{CARDS}}": "".join(cards) if cards else
                      '<div class="empty">这个源里还没有插件。<br>使用本地管理面板上传第一个 .deb 吧。</div>',
@@ -1076,6 +1263,21 @@ def main() -> int:
     if jb_stat:
         parts = [f"{JB_LABELS[k]} {v}" for k, v in jb_stat.items() if k in JB_LABELS]
         print("== 越狱环境 " + " · ".join(parts))
+
+    bits_stat: dict[str, int] = {}
+    for item in entries:
+        bits_stat[item["bits"]] = bits_stat.get(item["bits"], 0) + 1
+    print("== 架构 " + " · ".join(f"{BITS_LABELS.get(k, k)} {v}" for k, v in bits_stat.items()))
+
+    # 32 位老包默认不进 Sileo/Cydia 的索引（老设备还能从网页直接下 deb）。
+    # 想恢复成「全部显示」就把 config/repo.json 的 hide32 改成 false。
+    hide32 = repo_cfg.get("hide32", True) is not False
+    index_entries = entries
+    if hide32:
+        index_entries = [e for e in entries if e["bits"] != "32"]
+        hidden = len(entries) - len(index_entries)
+        if hidden:
+            print(f"== 源索引隐藏 {hidden} 个纯 32 位插件（Sileo/Cydia 不再显示）")
 
     # 复制 deb
     for item in entries:
@@ -1137,8 +1339,8 @@ def main() -> int:
             target.write_text(render_depiction(item, repo_cfg, repo_cfg.get("accent", "#4dd0e1")),
                               encoding="utf-8")
 
-    # Packages 系列
-    packages_text = build_packages_file(entries)
+    # Packages 系列（只放要进源索引的包：默认剔除纯 32 位）
+    packages_text = build_packages_file(index_entries)
     packages_path = public / "Packages"
     packages_path.write_text(packages_text, encoding="utf-8")
     (public / "Packages.gz").write_bytes(gzip.compress(packages_text.encode("utf-8"), 9))
@@ -1159,6 +1361,7 @@ def main() -> int:
     (public / "repo-data.json").write_text(json.dumps({
         "repo": {k: v for k, v in repo_cfg.items() if k != "baseUrl"},
         "baseUrl": base_url,
+        "hide32": hide32,
         "updated": datetime.now(timezone.utc).isoformat(),
         "categories": [
             dict(c, count=sum(1 for e in entries if e["category"] == c["slug"]))

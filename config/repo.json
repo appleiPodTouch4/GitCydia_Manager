@@ -34,6 +34,7 @@
     "iphoneos-arm",
     "iphoneos-arm64"
   ],
+  "hide32": true,
   "suite": "stable",
   "codename": "ios",
   "version": "1.0",

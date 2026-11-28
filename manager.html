@@ -467,6 +467,10 @@
   .tag-jb-rootless { background: var(--accent-soft); color: var(--accent); }
   .tag-jb-roothide { background: rgba(139, 92, 246, 0.15); color: var(--purple); }
   .tag-jb-unknown { background: var(--fill); color: var(--text-3); }
+  .tag-bits-64 { background: rgba(40, 167, 69, 0.13); color: var(--green); }
+  .tag-bits-universal { background: var(--accent-soft); color: var(--accent); }
+  .tag-bits-32 { background: rgba(240, 140, 0, 0.15); color: var(--orange); }
+  .tag-bits-unknown { background: var(--fill); color: var(--text-3); }
 
   /* ---------- Toolbar in page ---------- */
   .list-toolbar {
@@ -1202,6 +1206,13 @@
               <option value="roothide">RootHide</option>
               <option value="unknown">未识别</option>
             </select>
+            <select class="mini-select" id="pkgBits" title="按 32/64 位筛选">
+              <option value="">全部位数</option>
+              <option value="64">64 位</option>
+              <option value="universal">通用 32+64</option>
+              <option value="32">纯 32 位</option>
+              <option value="unknown">未识别</option>
+            </select>
             <div class="spacer"></div>
             <button class="btn btn-sm" id="btnSync">同步线上</button>
             <button class="btn btn-sm" id="btnReload">刷新</button>
@@ -1394,6 +1405,13 @@
           <div class="section">
             <h2 class="section-title">高级</h2>
             <div class="list">
+              <div class="row row-form">
+                <div class="row-label">32 位插件</div>
+                <div class="row-ctrl">
+                  <label class="switch"><input type="checkbox" id="repoHide32"><span class="track"></span>源索引里隐藏纯 32 位插件</label>
+                  <div class="row-hint">开启后 Sileo / Cydia 只列 64 位和通用包。32 位老包不会被删除，仍留在 debs/ 里，网页列表也能直接下载；只是不再进 Packages 索引</div>
+                </div>
+              </div>
               <div class="row row-form">
                 <div class="row-label">访问地址</div>
                 <div class="row-ctrl">
@@ -2009,10 +2027,107 @@
     roothide: '装在随机 jbroot（反检测）',
     unknown: '无法从 deb 判断，构建后可手动指定'
   };
+  /* 32 / 64 位：来自 deb 里可执行文件的 Mach-O 头，和越狱环境无关 */
+  var BITS_LABELS = { '32': '32位', '64': '64位', universal: '通用', unknown: '位数未知' };
+  var BITS_FULL = { '32': '纯 32 位', '64': '64 位', universal: '通用 32+64', unknown: '未识别' };
+  var BITS_DESC = {
+    '32': '只有 armv6/armv7 切片，64 位设备装不了',
+    '64': '含 arm64 / arm64e 切片',
+    universal: '同一个包里既有 32 位也有 64 位切片',
+    unknown: '包里没有可执行文件（主题/字体/补丁），构建后按环境推断'
+  };
+  var ARM32_SUB = { 5: 'armv4t', 6: 'armv6', 7: 'armv5', 8: 'xscale', 9: 'armv7',
+                    10: 'armv7f', 11: 'armv7s', 12: 'armv7k', 13: 'armv8',
+                    14: 'armv6m', 15: 'armv7m', 16: 'armv7em' };
+  var BITS32_NAMES = { armv4t: 1, armv5: 1, armv6: 1, armv6m: 1, armv7: 1, armv7f: 1,
+                       armv7s: 1, armv7k: 1, armv7m: 1, armv7em: 1, armv8: 1, arm64_32: 1 };
+  var SKIP_EXTS = /\.(png|jpe?g|gif|webp|heic|pdf|svg|plist|strings|json|html?|css|js|txt|md|xml|ya?ml|db|sqlite|zip|ttf|otf|woff2?|car|nib|mov|mp4|mp3|caf)$/i;
+
+  /* 读 Mach-O 头判断 32/64 位（与 build_repo.py 的 macho_archs 一致） */
+  function u32le(b, o) {
+    return (b[o] | (b[o + 1] << 8) | (b[o + 2] << 16) | (b[o + 3] << 24)) >>> 0;
+  }
+  function u32be(b, o) {
+    return ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  }
+  function archFromCpu(cpu, sub) {
+    sub = sub & 0x00ffffff;
+    if (cpu === 12) return ARM32_SUB[sub] || 'armv7';
+    if (cpu === 0x0100000c) return sub === 2 ? 'arm64e' : 'arm64';
+    if (cpu === 0x0200000c) return 'arm64_32';
+    if (cpu === 7) return 'i386';
+    if (cpu === 0x01000007) return 'x86_64';
+    return '';
+  }
+  function machoArchs(head) {
+    if (!head || head.length < 12) return [];
+    var magic = ((head[0] << 24) | (head[1] << 16) | (head[2] << 8) | head[3]) >>> 0;
+    var be = false, fat = false;
+    if (magic === 0xcafebabe || magic === 0xcafebabf) { be = true; fat = true; }
+    else if (magic === 0xbebafeca || magic === 0xbfbafeca) { fat = true; }
+    else if (magic === 0xfeedface || magic === 0xfeedfacf) { be = true; }
+    else if (magic !== 0xcefaedfe && magic !== 0xcffaedfe) return [];
+
+    var rd = function (o) { return be ? u32be(head, o) : u32le(head, o); };
+    if (!fat) {
+      var one = archFromCpu(rd(4), rd(8));
+      return one ? [one] : [];
+    }
+    var fat64 = (magic === 0xcafebabf || magic === 0xbfbafeca);
+    var n = Math.min(rd(4), 32), esz = fat64 ? 32 : 20, out = [];
+    for (var i = 0; i < n; i++) {
+      var o = 8 + i * esz;
+      if (o + 12 > head.length) break;
+      var a = archFromCpu(rd(o), rd(o + 4));
+      if (a && out.indexOf(a) < 0) out.push(a);
+    }
+    return out;
+  }
+
+  /* 与 build_repo.py 的 arch_summary 一致：以最大的可执行文件为准 */
+  function archSummary(files, ctlArch) {
+    var list = (files || []).filter(function (f) { return f[1] && f[1].length; });
+    if (!list.length) {
+      if (String(ctlArch || '').toLowerCase().indexOf('arm64') >= 0) {
+        return { bits: '64', text: '64 位（按环境推断）', archs: [] };
+      }
+      return { bits: 'unknown', text: '未识别', archs: [] };
+    }
+    var idx = 0;
+    for (var i = 1; i < list.length; i++) if (list[i][0] > list[idx][0]) idx = i;
+    var size = list[idx][0], archs = list[idx][1];
+    var has32 = false, has64 = false, tags = {};
+    list.forEach(function (f) {
+      f[1].forEach(function (a) { tags[a] = 1; });
+    });
+    archs.forEach(function (a) {
+      if (BITS32_NAMES[a]) has32 = true;
+      if (a === 'arm64' || a === 'arm64e') has64 = true;
+    });
+    var universal = has32 && has64;
+    if (!universal) {
+      var want64 = has32;
+      list.forEach(function (f, j) {
+        if (j === idx || f[0] < size * 0.5) return;
+        var hit = f[1].some(function (a) {
+          return want64 ? (a === 'arm64' || a === 'arm64e') : !!BITS32_NAMES[a];
+        });
+        if (hit) universal = true;
+      });
+    }
+    var all = Object.keys(tags).sort();
+    if (universal) return { bits: 'universal', text: '通用 32+64 · ' + all.join(' · '), archs: all };
+    return {
+      bits: has64 ? '64' : '32',
+      text: (has64 ? '64 位' : '32 位') + ' · ' + archs.slice().sort().join(' · '),
+      archs: all
+    };
+  }
 
   /* 扫 data.tar 的文件名，只记录判定标记（与 build_repo.py 的 scan_deb_layout 一致） */
   function tarScan(bytes, layout) {
     var off = 0;
+    layout.binFiles = layout.binFiles || [];
     while (off + 512 <= bytes.length) {
       var name = cstr(bytes, off, 100);
       if (!name) break;
@@ -2021,8 +2136,15 @@
       if (p) {
         layout.files++;
         if (p.toLowerCase().indexOf('.jbroot') >= 0) layout.roothide = true;
-        if (p === 'var/jb' || p.indexOf('var/jb/') === 0) { layout.rootless = true; return layout; }
+        if (p === 'var/jb' || p.indexOf('var/jb/') === 0) layout.rootless = true;
         if (ROOT_TOPS[p.split('/')[0]]) layout.rootLevel = true;
+        var base = p.split('/').pop();
+        if (size >= 16 && !SKIP_EXTS.test(base)) {
+          var start = off + 512;
+          var head = bytes.subarray(start, Math.min(start + 4096, start + size));
+          var found = machoArchs(head);
+          if (found.length) layout.binFiles.push([size, found]);
+        }
       }
       off += 512 + Math.ceil(size / 512) * 512;
     }
@@ -2079,12 +2201,15 @@
         if (!controlBytes) throw new Error('control 缺失');
         var control = parseControlText(new TextDecoder('utf-8').decode(controlBytes));
 
-        var layout = { rootless: false, roothide: false, rootLevel: false, files: 0 };
+        var layout = { rootless: false, roothide: false, rootLevel: false, files: 0, binFiles: [] };
         if (res[1]) tarScan(res[1], layout);
         var det = detectEnv(control, layout);
         control.__jailbreak = det.type;
         control.__jbBy = det.by;
         control.__jbScanned = layout.files > 0;
+        var ai = archSummary(layout.binFiles, control.Architecture);
+        control.__bits = ai.bits;
+        control.__archText = ai.text;
         return control;
       });
     });
@@ -2217,6 +2342,11 @@
   /* ------------------------------------------------------------------ */
   /* 数据合并                                                            */
   /* ------------------------------------------------------------------ */
+  /* 是否把纯 32 位包从源索引里剔除（设置里可关，默认开） */
+  function hide32() {
+    return !(state.repo && state.repo.hide32 === false);
+  }
+
   function buildEntries() {
     var byFile = {};
     var onlinePkgs = (state.online && state.online.packages) || [];
@@ -2248,10 +2378,19 @@
       var jbNote = (!meta.jailbreak && jb === 'unknown' && local && local.__jbScanned === false)
         ? ' · data.tar 为 xz 或为空，构建后自动判定' : '';
 
+      // 32 / 64 位：手动指定 > 构建结果 > 本地解析 > 未识别
+      var bits = meta.bits || (online && online.bits) || (local && local.__bits) || 'unknown';
+      if (!BITS_LABELS[bits]) bits = 'unknown';
+      var archText = meta.bits
+        ? BITS_FULL[meta.bits] + '（手动指定）'
+        : ((online && online.archText) || (local && local.__archText) || BITS_FULL[bits]);
+
       return {
         deb: deb, key: key, meta: meta, online: online, local: local,
         identifier: identifier, name: name, version: version, summary: summary,
         jailbreak: jb, jailbreakBy: jbBy, jailbreakNote: jbNote,
+        bits: bits, archText: archText,
+        inIndex: !(bits === '32' && hide32()),
         pending: !online && !local
       };
     });
@@ -2279,6 +2418,10 @@
       esc(JB_DESC[e.jailbreak] + (e.jailbreakBy === 'override' ? ' · 手动指定' : '') +
           (e.jailbreakNote || '')) + '">' +
       esc(JB_LABELS[e.jailbreak]) + '</span>');
+    tags.push('<span class="tag tag-bits-' + esc(e.bits) + '" title="' +
+      esc(BITS_FULL[e.bits] + ' · ' + BITS_DESC[e.bits] +
+          (e.bits === '32' && hide32() ? ' · 当前不进源索引，Sileo/Cydia 里看不到' : '')) + '">' +
+      esc(BITS_LABELS[e.bits]) + '</span>');
     if (e.version) tags.push('<span class="tag tag-ver">v' + esc(e.version) + '</span>');
     if (e.meta.featured) tags.push('<span class="tag tag-feat">置顶</span>');
     if (e.meta.hidden) tags.push('<span class="tag tag-hide">隐藏</span>');
@@ -2309,11 +2452,13 @@
     var entries = buildEntries();
     var q = ($('pkgSearch').value || '').trim().toLowerCase();
     var env = ($('pkgJb') && $('pkgJb').value) || '';
+    var bitsSel = ($('pkgBits') && $('pkgBits').value) || '';
 
     $('navPkgCount').textContent = entries.length;
 
     var visible = entries.filter(function (e) {
       if (env && e.jailbreak !== env) return false;
+      if (bitsSel && e.bits !== bitsSel) return false;
       if (!q) return true;
       return (e.name + ' ' + e.identifier + ' ' + e.summary).toLowerCase().indexOf(q) >= 0;
     });
@@ -2449,6 +2594,10 @@
         '<div class="row-hint">当前识别为 <b>' + esc(JB_LABELS[entry.jailbreak]) + '</b>（' +
         esc(jbByText(entry.jailbreakBy)) + '）· ' + esc(JB_DESC[entry.jailbreak]) +
         '；留在「自动识别」则由构建脚本按 deb 内容判断</div></div></div>' +
+      '<div class="row row-form"><div class="row-label">32 / 64 位</div>' +
+        '<div class="row-ctrl"><select id="fBits">' + bitsOptionsHtml(m.bits || '') + '</select>' +
+        '<div class="row-hint">当前识别为 <b>' + esc(BITS_FULL[entry.bits]) + '</b> · ' +
+        esc(entry.archText) + '；纯 32 位包默认不进源索引（可在「源设置 → 高级」里关掉）</div></div></div>' +
       fld('Section 覆盖', 'fSection', m.section || '', { ph: '留空则使用分类名称' }) +
       fld('作者', 'fAuthor', m.author || '', { ph: 'YourName' }) +
       fld('图标', 'fIcon', m.icon || '', { ph: 'icons/foo.png', hint: '相对仓库路径或完整 URL' }) +
@@ -2503,6 +2652,10 @@
     if ($('fJailbreak')) {
       var jbv = String($('fJailbreak').value || '');
       if (jbv) data.jailbreak = jbv;
+    }
+    if ($('fBits')) {
+      var bitsv = String($('fBits').value || '');
+      if (bitsv) data.bits = bitsv;
     }
     if ($('fFeatured').checked) data.featured = true;
     if ($('fHidden').checked) data.hidden = true;
@@ -3535,6 +3688,15 @@
               override: '手动指定', none: '无法判断' })[by] || '自动';
   }
 
+  function bitsOptionsHtml(selected) {
+    var html = '<option value="">自动识别</option>';
+    ['64', 'universal', '32'].forEach(function (k) {
+      html += '<option value="' + k + '"' + (k === selected ? ' selected' : '') + '>' +
+              BITS_FULL[k] + '</option>';
+    });
+    return html;
+  }
+
   function catOptionsHtml(selected) {
     var html = '<option value="">暂不分类（debs/ 根目录）</option>';
     var found = false;
@@ -4001,6 +4163,7 @@
     $('repoLinks').value = (r.links || []).map(function (l) {
       return (l.title || '') + '|' + (l.url || '');
     }).join('\n');
+    if ($('repoHide32')) $('repoHide32').checked = r.hide32 !== false;
     syncDomainUI();
     $('dnsCname').textContent = ($('repoDomain').value.trim() || 'repo.example.com') +
       '　CNAME　' + defaultPagesHost();
@@ -4045,6 +4208,7 @@
       // 域名生效时清掉 baseUrl，防止两处地址打架
       baseUrl: domain ? '' : $('repoBaseUrl').value.trim(),
       customDomain: domain,
+      hide32: $('repoHide32') ? !!$('repoHide32').checked : true,
       links: links
     });
 
@@ -4569,6 +4733,7 @@
     });
     $('pkgSearch').addEventListener('input', renderPkgList);
     if ($('pkgJb')) $('pkgJb').addEventListener('change', renderPkgList);
+    if ($('pkgBits')) $('pkgBits').addEventListener('change', renderPkgList);
 
     var dz = $('dropzone'), input = $('fileInput');
     dz.addEventListener('click', function () { input.click(); });

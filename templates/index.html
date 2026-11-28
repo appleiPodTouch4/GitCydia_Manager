@@ -190,6 +190,17 @@
   .jb-rootless { background: rgba(10,132,255,0.18); color: #4aa3ff; }
   .jb-roothide { background: rgba(191,90,242,0.18); color: #d07ef7; }
   .jb-unknown { background: rgba(120,120,128,0.18); color: #98989d; }
+  /* 32 / 64 位徽标 */
+  .bits {
+    display: inline-block; margin-left: 5px; padding: 0 5px;
+    border-radius: 5px; font-size: 10px; font-weight: 600;
+    vertical-align: 1px;
+  }
+  .bits-64 { background: rgba(48,209,88,0.16); color: #30d158; }
+  .bits-universal { background: rgba(10,132,255,0.18); color: #4aa3ff; }
+  .bits-32 { background: rgba(255,159,10,0.18); color: #ffa726; }
+  .bits-unknown { background: rgba(120,120,128,0.18); color: #98989d; }
+  .bits-off { color: #86868b; font-size: 10px; }
 
   .pkg-id {
     color: #6e6e73; font-size: 11px;
@@ -245,6 +256,10 @@
   html[data-theme="light"] .jb-rootless { background: rgba(0,113,227,0.12); color: #0066cc; }
   html[data-theme="light"] .jb-roothide { background: rgba(175,82,222,0.13); color: #8e44b5; }
   html[data-theme="light"] .jb-unknown { background: rgba(120,120,128,0.12); color: #86868b; }
+  html[data-theme="light"] .bits-64 { background: rgba(28,168,74,0.13); color: #1f8f3e; }
+  html[data-theme="light"] .bits-universal { background: rgba(0,113,227,0.12); color: #0066cc; }
+  html[data-theme="light"] .bits-32 { background: rgba(255,149,0,0.14); color: #a86400; }
+  html[data-theme="light"] .bits-unknown { background: rgba(120,120,128,0.12); color: #86868b; }
   html[data-theme="light"] .pkg-id { color: #86868b; }
   html[data-theme="light"] .pkg-desc { color: #6e6e73; }
   html[data-theme="light"] .pkg-meta { color: #86868b; }
@@ -298,6 +313,7 @@
 
   {{CHIPS}}
   {{ENV_CHIPS}}
+  {{BITS_CHIPS}}
 
   <div class="search">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10.8" cy="10.8" r="6.4"/><path d="M15.6 15.6L20 20"/></svg>
@@ -317,6 +333,7 @@
 <script>
 var activeCat = '';
 var activeJb = '';
+var activeBits = '';
 
 function pickCat(btn) {
   var chips = document.getElementById('chips');
@@ -338,6 +355,16 @@ function pickJb(btn) {
   filterList();
 }
 
+function pickBits(btn) {
+  var chips = document.getElementById('bitchips');
+  if (!chips) return;
+  var all = chips.getElementsByTagName('button');
+  for (var i = 0; i < all.length; i++) all[i].className = 'chip';
+  btn.className = 'chip active';
+  activeBits = btn.getAttribute('data-bits') || '';
+  filterList();
+}
+
 function filterList() {
   var q = (document.getElementById('q').value || '').toLowerCase();
   var items = document.getElementById('list').getElementsByTagName('li');
@@ -347,10 +374,12 @@ function filterList() {
     var blob = el.getAttribute('data-s') || '';
     var cat = el.getAttribute('data-cat') || '';
     var jb = el.getAttribute('data-jb') || '';
+    var bits = el.getAttribute('data-bits') || '';
     var okText = (q === '' || blob.indexOf(q) !== -1);
     var okCat = (activeCat === '' || cat === activeCat);
     var okJb = (activeJb === '' || jb === activeJb);
-    var show = okText && okCat && okJb;
+    var okBits = (activeBits === '' || bits === activeBits);
+    var show = okText && okCat && okJb && okBits;
     el.style.display = show ? '' : 'none';
     if (show) shown++;
   }
