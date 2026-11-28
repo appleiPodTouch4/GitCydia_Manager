@@ -1209,7 +1209,8 @@
         <section class="page" id="page-categories">
           <div class="page-head">
             <h1>分类</h1>
-            <p>对应 debs/ 下的文件夹。把插件拖到文件夹上即可归类，双击文件夹进入查看</p>
+            <p>对应 debs/ 下的文件夹。把插件拖到文件夹上即可归类，双击文件夹进入查看。
+               每个文件夹里会自动放一个 .gitkeep 占位，误删了下次打开面板会自动补回来。</p>
           </div>
 
           <div class="finder">
@@ -1225,6 +1226,9 @@
                   <button class="fbseg-btn active" data-v="icon">图标</button>
                   <button class="fbseg-btn" data-v="list">列表</button>
                 </div>
+                <button class="btn btn-sm" id="fbHeal" title="检查 debs/ 下每个分类是否都有真实目录">
+                  <svg class="i"><use href="#i-refresh"/></svg><span class="btn-label">检查目录</span>
+                </button>
                 <button class="btn btn-sm btn-primary" id="fbNew">
                   <svg class="i"><use href="#i-plus"/></svg><span class="btn-label">新建文件夹</span>
                 </button>
@@ -1560,6 +1564,8 @@
     repo: null, repoSha: null,
     packages: {}, packagesSha: null,
     debs: [],
+    debDirs: [],
+    keepDirs: [],
     categories: [],
     online: null,
     parsed: {},
@@ -2062,12 +2068,21 @@
             dirs.push(f.name);
           }
         });
+        state.debDirs = dirs.map(function (d) { return slugifyCat(d) || d; });
+        state.keepDirs = [];
         if (!dirs.length) return files;
+
+        var keepDirs = [];
         return Promise.all(dirs.map(function (d) {
           return api('GET', '/contents/' + base + '/' + encodeURIComponent(d) +
                      '?ref=' + encodeURIComponent(state.cfg.branch))
             .then(function (sub) {
-              return (sub || []).filter(function (f) {
+              var list = sub || [];
+              /* 记录哪些目录已经有 .gitkeep，用来判断要不要补 */
+              if (list.some(function (f) { return f.name === '.gitkeep'; })) {
+                keepDirs.push(slugifyCat(d) || d);
+              }
+              return list.filter(function (f) {
                 return f.type === 'file' && /\.deb$/i.test(f.name);
               }).map(function (f) {
                 return { name: f.name, size: f.size, sha: f.sha, path: f.path,
@@ -2076,6 +2091,7 @@
             })
             .catch(function () { return []; });
         })).then(function (groups) {
+          state.keepDirs = keepDirs;
           groups.forEach(function (g) { files = files.concat(g); });
           return files;
         });
@@ -2407,7 +2423,10 @@
     btn.textContent = '提交中…';
 
     var moving = newCat !== curCat;
-    var chain = moving ? moveDeb(entry, newCat) : Promise.resolve(entry.deb.path);
+    var chain = moving
+      ? (newCat ? ensureCatDir(newCat).catch(function () {}) : Promise.resolve())
+          .then(function () { return moveDeb(entry, newCat); })
+      : Promise.resolve(entry.deb.path);
 
     chain.then(function () {
       if (Object.keys(data).length) state.packages[key] = data;
@@ -2619,6 +2638,44 @@
       .catch(function () { return null; });
   }
 
+  /* 体检：配置里有、debs/ 下却没有的分类，自动补 .gitkeep 把目录补回来。
+     覆盖三种情况：手动删了 .gitkeep、在网页上建了空文件夹后再也没碰过、
+     把包里最后一个 deb 移走后目录被 git 丢掉。 */
+  function healCatDirs(quiet) {
+    if (!state.cfg.token) return Promise.resolve([]);
+
+    var have = {}, keep = {};
+    (state.debDirs || []).forEach(function (d) { have[d] = 1; });
+    (state.keepDirs || []).forEach(function (d) { keep[d] = 1; });
+
+    /* 两种情况都补：目录整个不见了（空目录被 git 丢掉），
+       或者目录还在但 .gitkeep 被删了（以后一移空又会被丢掉） */
+    var missing = allCategories().filter(function (c) {
+      return c.slug && (!have[c.slug] || !keep[c.slug]);
+    });
+    if (!missing.length) return Promise.resolve([]);
+
+    var healed = [];
+    var chain = Promise.resolve();
+    missing.forEach(function (c) {
+      chain = chain.then(function () {
+        return ensureCatDir(c.slug).then(function () {
+          healed.push(c.slug);
+          if (state.debDirs.indexOf(c.slug) < 0) state.debDirs.push(c.slug);
+          if (state.keepDirs.indexOf(c.slug) < 0) state.keepDirs.push(c.slug);
+        }, function () { return null; });
+      });
+    });
+
+    return chain.then(function () {
+      if (healed.length) {
+        if (!quiet) toast('已自动补全 ' + healed.length + ' 个分类目录（.gitkeep）', 'ok');
+        renderFinder();
+      }
+      return healed;
+    });
+  }
+
   /* ---------- Finder 视图 ---------- */
   var fb = { dir: '', view: 'icon', sel: [], dragPath: null };
 
@@ -2819,7 +2876,8 @@
     if (!entry) return;
 
     setStatus('catStatus', '正在移动到 ' + (slug ? '「' + catNameOf(slug) + '」' : '根目录') + '…', '');
-    moveDeb(entry, slug).then(function () {
+    var ready = slug ? ensureCatDir(slug).catch(function () {}) : Promise.resolve();
+    ready.then(function () { return moveDeb(entry, slug); }).then(function () {
       toast('已移动 ' + deb.name, 'ok');
       setStatus('catStatus', '', '');
       fb.sel = [];
@@ -2833,6 +2891,9 @@
 
   function batchMove(paths, slug) {
     var n = 0;
+    /* 目标分类的目录不一定存在（git 不存空目录），先补一个占位再搬 */
+    var ready = slug ? ensureCatDir(slug).catch(function () {}) : Promise.resolve();
+
     function step() {
       if (n >= paths.length) {
         toast('已移动 ' + paths.length + ' 个插件', 'ok');
@@ -2851,7 +2912,7 @@
         refreshAll(true);
       });
     }
-    step();
+    ready.then(step);
   }
 
   /* ------------------------------------------------------------------ */
@@ -3737,10 +3798,14 @@
   function refreshAll(silent) {
     if (!state.cfg.token) return Promise.resolve();
     return loadDebs().catch(function (err) {
-      if (String(err.message).indexOf('404') >= 0) state.debs = [];
+      if (String(err.message).indexOf('404') >= 0) {
+        state.debs = []; state.debDirs = []; state.keepDirs = [];
+      }
       else throw err;
     }).then(function () {
       return loadRepoConfig().catch(function () {});
+    }).then(function () {
+      return healCatDirs();
     }).then(function () {
       return syncOnline(true);
     }).then(function () {
@@ -3879,6 +3944,21 @@
 
     bindFinderOnce();
     if ($('fbNew')) $('fbNew').addEventListener('click', addCategory);
+    if ($('fbHeal')) $('fbHeal').addEventListener('click', function () {
+      if (!state.cfg.token) { toast('先连接仓库', 'warn'); return; }
+      setStatus('catStatus', '正在检查 debs/ 下的分类目录…', '');
+      loadDebs()
+        .then(function () { return healCatDirs(true); })
+        .then(function (healed) {
+          setStatus('catStatus',
+            healed.length ? ('已补全 ' + healed.length + ' 个目录：' + healed.join('、'))
+                          : '所有分类目录都正常（都带 .gitkeep）',
+            healed.length ? 'ok' : '');
+          return loadDebs().catch(function () {});
+        })
+        .then(function () { renderFinder(); }, function () {})
+        .catch(function (err) { setStatus('catStatus', '检查失败：' + err.message, 'bad'); });
+    });
     if ($('fbBack')) {
       $('fbBack').addEventListener('click', function () {
         fb.dir = '';
