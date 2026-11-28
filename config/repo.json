@@ -2,7 +2,7 @@
   "name": "惠州首富的苹果之家",
   "description": "惠州首富的苹果之家",
   "icon": "icons/repo.png",
-  "banner": "",
+  "banner": "icons/banner.png",
   "baseUrl": "",
   "customDomain": "apt.20090126.xyz",
   "maintainer": "YourName <you@example.com>",
