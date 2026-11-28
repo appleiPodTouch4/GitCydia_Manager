@@ -657,6 +657,16 @@
     overflow: hidden; color: var(--text-3); font-size: 10.5px;
   }
   .icon-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .banner-box {
+    position: relative; width: 100%; max-width: 343px; padding-top: 63%;
+    border-radius: 14px; border: 1px solid var(--line-2); background: var(--fill);
+    overflow: hidden; color: var(--text-3); font-size: 11px;
+  }
+  .banner-box > img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+  .banner-box > span {
+    position: absolute; left: 0; top: 0; width: 100%; height: 100%;
+    display: flex; align-items: center; justify-content: center;
+  }
 
   /* ---------- Empty state ---------- */
   .empty {
@@ -1520,6 +1530,30 @@
             </div>
             <input type="file" id="iconInput" accept="image/png,image/jpeg,image/webp" hidden>
             <div class="status-line" id="iconStatus"></div>
+          </div>
+
+          <div class="section">
+            <h2 class="section-title">源横幅</h2>
+            <div class="list">
+              <div class="row">
+                <div class="banner-box" id="bannerBox"><span>未设置</span></div>
+              </div>
+              <div class="row">
+                <div class="row-ctrl">
+                  <div style="font-size:13px;margin-bottom:2px">Sileo 源详情页顶部的横幅</div>
+                  <div class="row-hint" style="margin:0">
+                    显示在分类列表上方。会自动裁成 343×216（约 16:10），构建时生成根目录的
+                    <code>sileo-featured.json</code>
+                  </div>
+                </div>
+                <div class="fb-foot-actions">
+                  <button class="btn btn-sm" id="btnPickBanner">选择图片</button>
+                  <button class="btn btn-sm" id="btnClearBanner">移除</button>
+                </div>
+              </div>
+            </div>
+            <input type="file" id="bannerInput" accept="image/png,image/jpeg,image/webp" hidden>
+            <div class="status-line" id="bannerStatus"></div>
           </div>
 
           <div class="section">
@@ -3016,6 +3050,119 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* 源横幅（Sileo 源详情页顶部的头图）                                   */
+  /* 构建时写成根目录 sileo-featured.json，Sileo 用 FeaturedBannersView   */
+  /* 渲染在分类列表上方；itemSize 是 pt 且不随屏宽缩放，取 343×216。      */
+  /* ------------------------------------------------------------------ */
+  var BANNER_W = 686, BANNER_H = 432;   /* 输出 2x */
+  var BANNER_FILE = 'icons/banner.png';
+
+  function bannerPath() {
+    var p = state.repo && state.repo.banner ? String(state.repo.banner) : '';
+    if (!/^icons\/[\w.-]+\.(png|jpe?g|webp)$/i.test(p)) return BANNER_FILE;
+    return p;
+  }
+
+  function setBannerBox(dataUrl) {
+    var box = $('bannerBox');
+    if (!box) return;
+    box.innerHTML = dataUrl
+      ? '<img src="' + esc(dataUrl) + '" alt="源横幅">'
+      : '<span>未设置</span>';
+  }
+
+  function loadBannerPreview() {
+    if (!$('bannerBox')) return Promise.resolve();
+    if (!state.cfg.token) { setBannerBox(''); return Promise.resolve(); }
+    return api('GET', '/contents/' + encPath(bannerPath()) + '?ref=' + encodeURIComponent(state.cfg.branch))
+      .then(function (data) {
+        if (!data || Array.isArray(data) || !data.content) throw new Error('empty');
+        setBannerBox('data:image/png;base64,' + String(data.content).replace(/\s+/g, ''));
+        setStatus('bannerStatus', '', '');
+      })
+      .catch(function () {
+        setBannerBox('');
+        setStatus('bannerStatus', '还没有横幅，选一张图即可', '');
+      });
+  }
+
+  /* 按 343:216 等比铺满再居中裁切，避免留白边 */
+  function imageToBannerPng(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var cv = document.createElement('canvas');
+          cv.width = BANNER_W;
+          cv.height = BANNER_H;
+          var ctx = cv.getContext('2d');
+          var scale = Math.max(BANNER_W / img.width, BANNER_H / img.height);
+          var w = Math.round(img.width * scale);
+          var h = Math.round(img.height * scale);
+          ctx.drawImage(img, (BANNER_W - w) / 2, (BANNER_H - h) / 2, w, h);
+          var b64 = cv.toDataURL('image/png').split(',')[1];
+          URL.revokeObjectURL(url);
+          resolve(b64);
+        } catch (e) {
+          URL.revokeObjectURL(url);
+          reject(e);
+        }
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('这个文件不是有效的图片')); };
+      img.src = url;
+    });
+  }
+
+  function patchRepoConfig(patch, message) {
+    var next = Object.assign({}, state.repo || {}, patch);
+    return putFile('config/repo.json', JSON.stringify(next, null, 2) + '\n', message, state.repoSha)
+      .then(function (res) {
+        state.repo = next;
+        if (res && res.content) state.repoSha = res.content.sha;
+      });
+  }
+
+  function uploadBanner(file) {
+    if (!file) return;
+    if (!state.cfg.token) { toast('请先在设置里连接仓库', 'warn'); return; }
+    if (file.size > 12 * 1024 * 1024) {
+      setStatus('bannerStatus', '图片太大，请控制在 12 MB 以内', 'bad');
+      return;
+    }
+    setStatus('bannerStatus', '正在裁切图片…', '');
+    imageToBannerPng(file).then(function (b64) {
+      setStatus('bannerStatus', '正在提交到仓库…', '');
+      return getFileMeta(BANNER_FILE).then(function (meta) {
+        return putFile(BANNER_FILE, b64, 'update repo banner: ' + BANNER_FILE,
+                       meta ? meta.sha : null, true);
+      }).then(function () {
+        return patchRepoConfig({ banner: BANNER_FILE }, 'set repo banner: ' + BANNER_FILE);
+      }).then(function () {
+        setBannerBox('data:image/png;base64,' + b64);
+        setStatus('bannerStatus', '已提交，等 Actions 构建完成后在 Sileo 里生效', 'ok');
+        toast('源横幅已更新', 'ok');
+      });
+    }).catch(function (err) {
+      setStatus('bannerStatus', '更新失败：' + err.message, 'bad');
+      toast('横幅更新失败：' + err.message, 'bad');
+    });
+  }
+
+  function clearBanner() {
+    if (!state.cfg.token) { toast('请先在设置里连接仓库', 'warn'); return; }
+    if (!confirm('移除源横幅？\n\nSileo 源详情页顶部会恢复成没有头图。')) return;
+    setStatus('bannerStatus', '正在移除…', '');
+    patchRepoConfig({ banner: '' }, 'clear repo banner').then(function () {
+      setBannerBox('');
+      setStatus('bannerStatus', '已移除，构建后生效', 'ok');
+      toast('已移除源横幅', 'ok');
+    }).catch(function (err) {
+      setStatus('bannerStatus', '移除失败：' + err.message, 'bad');
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
   /* 右键菜单                                                            */
   /* ------------------------------------------------------------------ */
   var ctxState = { kind: '', slug: '', path: '' };
@@ -4007,6 +4154,7 @@
     renderDashboard();
     updatePublishInfo();
     loadIconPreview();
+    loadBannerPreview();
   }
 
   function updatePublishInfo() {
@@ -4114,6 +4262,20 @@
         this.value = '';
         uploadIcon(f);
       });
+    }
+
+    if ($('btnPickBanner')) {
+      $('btnPickBanner').addEventListener('click', function () { $('bannerInput').click(); });
+    }
+    if ($('bannerInput')) {
+      $('bannerInput').addEventListener('change', function () {
+        var f = this.files && this.files[0];
+        this.value = '';
+        uploadBanner(f);
+      });
+    }
+    if ($('btnClearBanner')) {
+      $('btnClearBanner').addEventListener('click', clearBanner);
     }
     if ($('btnPreviewIcon')) {
       $('btnPreviewIcon').addEventListener('click', function () {

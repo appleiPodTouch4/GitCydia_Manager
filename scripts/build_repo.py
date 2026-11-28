@@ -910,6 +910,32 @@ def main() -> int:
         if icon_src_path.is_file():
             shutil.copy2(icon_src_path, public / "CydiaIcon.png")
 
+    # Sileo 源详情页顶部的横幅：根目录 sileo-featured.json
+    # Sileo 的 CategoryViewController 会读这个文件，把 FeaturedBannersView
+    # 渲染成分类列表上方的头图（itemSize 是 pt，按屏宽不缩放，所以用 343 宽）
+    banner_rel = str(repo_cfg.get("banner") or "").strip()
+    if banner_rel and "://" not in banner_rel:
+        banner_src = ROOT / banner_rel
+        if not banner_src.is_file():
+            banner_src = icons_src / "banner.png"
+        if banner_src.is_file():
+            banner_name = "banner" + (banner_src.suffix.lower() or ".png")
+            shutil.copy2(banner_src, public / banner_name)
+            featured = {
+                "class": "FeaturedBannersView",
+                "itemSize": "{343, 216}",
+                "itemCornerRadius": 14,
+                "banners": [{
+                    "url": url_join(base_url, banner_name),
+                    "title": repo_cfg.get("name") or "Repo",
+                    "displayText": False,   # 不盖标题文字，纯图
+                    "hideShadow": True,
+                }],
+            }
+            (public / "sileo-featured.json").write_text(
+                json.dumps(featured, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            print(f"== 源横幅 {banner_rel} → sileo-featured.json")
+
     # depiction 页面：优先用自定义文件，否则生成默认页
     dep_dir = public / "depictions"
     dep_dir.mkdir(parents=True, exist_ok=True)
