@@ -507,6 +507,120 @@
   .dz-text b { display: block; font-size: 13px; font-weight: 600; margin-bottom: 1px; }
   .dz-text span { font-size: 11.5px; color: var(--text-3); }
 
+  /* ---------- 上传进度 ---------- */
+  .up-progress {
+    margin-top: 10px; padding: 12px 14px;
+    background: var(--bg-elev); border: 1px solid var(--line);
+    border-radius: var(--r-md); box-shadow: var(--shadow-sm);
+  }
+  .up-progress[hidden] { display: none; }
+  .up-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .up-name {
+    font-size: 12.5px; font-weight: 600; color: var(--text); min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .up-pct { font-size: 12px; color: var(--text-2); flex: 0 0 auto; font-variant-numeric: tabular-nums; }
+  .up-track { height: 6px; margin: 9px 0 7px; border-radius: 999px; background: var(--fill); overflow: hidden; }
+  .up-bar { height: 100%; width: 0; border-radius: 999px; background: var(--accent); transition: width .16s linear; }
+  .up-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    font-size: 11px; color: var(--text-3); font-variant-numeric: tabular-nums;
+  }
+  .up-progress.done .up-bar { background: var(--green); }
+  .up-progress.bad .up-bar { background: var(--red); }
+
+  /* ---------- Finder 风格文件区 ---------- */
+  .finder {
+    display: flex; flex-direction: column; min-height: 460px;
+    background: var(--bg-elev); border: 1px solid var(--line);
+    border-radius: var(--r-lg); overflow: hidden; box-shadow: var(--shadow-sm);
+  }
+  .fb-bar {
+    display: flex; align-items: center; gap: 10px; padding: 8px 12px;
+    background: var(--bg-sunken); border-bottom: 1px solid var(--line);
+  }
+  .fb-nav { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+  .fb-btn {
+    width: 26px; height: 26px; flex: 0 0 26px; border: none; border-radius: 7px;
+    background: transparent; color: var(--text-2); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    transition: background .12s, color .12s;
+  }
+  .fb-btn:hover:not(:disabled) { background: var(--fill); color: var(--text); }
+  .fb-btn:disabled { opacity: .32; cursor: default; }
+  .fb-btn .i { width: 15px; height: 15px; }
+  .fb-crumb {
+    display: flex; align-items: center; gap: 6px; min-width: 0;
+    font-size: 12.5px; font-weight: 600; color: var(--text);
+    overflow: hidden; white-space: nowrap;
+  }
+  .fb-crumb .sep { color: var(--text-3); font-weight: 400; }
+  .fb-crumb .crumb { cursor: pointer; border-radius: 5px; padding: 1px 3px; }
+  .fb-crumb .crumb:hover { background: var(--fill); }
+  .fb-tools { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+  .fbseg { display: inline-flex; gap: 2px; padding: 2px; background: var(--fill); border-radius: 8px; }
+  .fbseg-btn {
+    border: none; background: transparent; cursor: pointer; font: inherit;
+    font-size: 11.5px; color: var(--text-2); padding: 4px 11px; border-radius: 6px;
+    transition: background .12s, color .12s;
+  }
+  .fbseg-btn.active { background: var(--bg-elev); color: var(--text); font-weight: 600; box-shadow: var(--shadow-sm); }
+
+  .fb-main { flex: 1; padding: 16px; overflow: auto; }
+  .fb-main.over-root { background: var(--accent-soft); }
+
+  .fb-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, 104px);
+    gap: 2px; justify-content: start;
+  }
+  .fb-item {
+    position: relative; display: flex; flex-direction: column; align-items: center; gap: 5px;
+    padding: 12px 6px 10px; border: 1px solid transparent; border-radius: 9px;
+    text-align: center; cursor: default; transition: background .12s;
+  }
+  .fb-item:hover { background: var(--fill); }
+  .fb-item.sel { background: var(--accent-soft); border-color: var(--accent); }
+  .fb-item.drop-hint { background: var(--accent-soft); border: 1px dashed var(--accent); }
+  .fb-ico { width: 54px; height: 54px; display: flex; align-items: center; justify-content: center; }
+  .fb-ico svg { width: 54px; height: 54px; display: block; }
+  .fb-name {
+    font-size: 11.5px; line-height: 1.3; color: var(--text); max-width: 100%;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+    overflow: hidden; word-break: break-word;
+  }
+  .fb-sub { font-size: 10.5px; color: var(--text-3); }
+
+  .fb-list { width: 100%; border-collapse: collapse; font-size: 12px; }
+  .fb-list th {
+    position: sticky; top: 0; z-index: 1; text-align: left;
+    font-size: 11px; font-weight: 600; color: var(--text-3);
+    padding: 5px 8px; background: var(--bg-elev); border-bottom: 1px solid var(--line);
+  }
+  .fb-list td { padding: 6px 8px; border-bottom: 1px solid var(--line); color: var(--text-2); }
+  .fb-list tbody tr { cursor: default; }
+  .fb-list tbody tr:hover { background: var(--fill); }
+  .fb-list tbody tr.sel { background: var(--accent-soft); }
+  .fb-list tbody tr.drop-hint { background: var(--accent-soft); }
+  .fb-cell { display: flex; align-items: center; gap: 8px; color: var(--text); }
+  .fb-cell svg { width: 18px; height: 18px; flex: 0 0 18px; }
+  .fb-list .num { font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; }
+  .fb-list th:nth-child(1) { width: 46%; }
+  .fb-list th:nth-child(2) { width: 42%; }
+
+  .fb-foot {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 7px 14px; background: var(--bg-sunken); border-top: 1px solid var(--line);
+    font-size: 11.5px; color: var(--text-3);
+  }
+  .fb-foot-actions { display: flex; align-items: center; gap: 6px; }
+  .fb-foot-actions:empty { display: none; }
+  .fb-select {
+    font: inherit; font-size: 11.5px; padding: 3px 7px; border-radius: 6px;
+    border: 1px solid var(--line-2); background: var(--bg-elev); color: var(--text);
+    cursor: pointer;
+  }
+
   /* ---------- Empty state ---------- */
   .empty {
     text-align: center; padding: 38px 20px;
@@ -760,7 +874,18 @@
 </head>
 <body>
 
-<svg style="display:none" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gFolder" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8dc6ff"/><stop offset="100%" stop-color="#2f7fe0"/>
+    </linearGradient>
+    <linearGradient id="gFolderIn" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#b9dcff"/><stop offset="100%" stop-color="#5aa3f0"/>
+    </linearGradient>
+  </defs>
+  <symbol id="i-chevron-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 5l-7 7 7 7"/>
+  </symbol>
   <symbol id="i-grid" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
     <rect x="3" y="3" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="2.2"/>
     <rect x="3" y="13.5" width="7.5" height="7.5" rx="2.2"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2.2"/>
@@ -990,7 +1115,7 @@
               <div class="row-label">上传到</div>
               <div class="row-ctrl">
                 <select id="upCat"></select>
-                <div class="row-hint">选择分类后文件会放进 debs/分类目录/；选「暂不分类」则直接放在 debs/ 根目录</div>
+                <div class="row-hint">默认放进「未分类」，传完到分类页把它拖进目标文件夹即可</div>
               </div>
             </div>
           </div>
@@ -1003,6 +1128,19 @@
             </div>
           </div>
           <input type="file" id="fileInput" accept=".deb" multiple hidden>
+
+          <div class="up-progress" id="upProgress" hidden>
+            <div class="up-head">
+              <span class="up-name" id="upName">准备上传…</span>
+              <span class="up-pct" id="upPct">0%</span>
+            </div>
+            <div class="up-track"><div class="up-bar" id="upBar"></div></div>
+            <div class="up-foot">
+              <span id="upSize">—</span>
+              <span id="upSpeed"></span>
+            </div>
+          </div>
+
           <div class="status-line" id="uploadStatus"></div>
 
           <div class="list-toolbar" style="margin-top:14px">
@@ -1033,45 +1171,40 @@
         <!-- ------------------------- 分类管理 ------------------------- -->
         <section class="page" id="page-categories">
           <div class="page-head">
-            <h1>分类管理</h1>
-            <p>每个分类对应 debs/ 下的一个子目录，分类名称会写进 Packages 的 Section 字段</p>
+            <h1>分类</h1>
+            <p>对应 debs/ 下的文件夹。把插件拖到文件夹上即可归类，双击文件夹进入查看</p>
           </div>
 
-          <div class="section">
-            <h2 class="section-title">新建分类</h2>
-            <div class="list">
-              <div class="row row-form">
-                <div class="row-label">显示名称</div>
-                <div class="row-ctrl">
-                  <input type="text" id="catName" placeholder="插件 / 主题 / 工具" autocomplete="off">
-                  <div class="row-hint">Cydia 里显示的分类名，可以用中文</div>
-                </div>
+          <div class="finder">
+            <div class="fb-bar">
+              <div class="fb-nav">
+                <button class="fb-btn" id="fbBack" title="返回上一级" disabled>
+                  <svg class="i"><use href="#i-chevron-left"/></svg>
+                </button>
+                <div class="fb-crumb" id="fbCrumb"></div>
               </div>
-              <div class="row row-form">
-                <div class="row-label">目录名</div>
-                <div class="row-ctrl">
-                  <input type="text" id="catSlug" placeholder="tweaks" autocomplete="off">
-                  <div class="row-hint">决定 debs/ 下的子目录名，只用小写字母、数字和短横线</div>
+              <div class="fb-tools">
+                <div class="fbseg" id="fbSeg">
+                  <button class="fbseg-btn active" data-v="icon">图标</button>
+                  <button class="fbseg-btn" data-v="list">列表</button>
                 </div>
-              </div>
-              <div class="row">
-                <button class="btn btn-primary" id="btnAddCat">
-                  <svg class="i"><use href="#i-plus"/></svg><span class="btn-label">创建分类</span>
+                <button class="btn btn-sm btn-primary" id="fbNew">
+                  <svg class="i"><use href="#i-plus"/></svg><span class="btn-label">新建文件夹</span>
                 </button>
               </div>
             </div>
-            <div class="status-line" id="catStatus"></div>
-          </div>
 
-          <div class="section">
-            <h2 class="section-title">全部分类</h2>
-            <div class="list" id="catList">
+            <div class="fb-main" id="fbMain">
               <div class="empty">连接仓库后加载</div>
             </div>
-            <div class="row-hint" style="margin-top:9px;padding-left:2px">
-              删除分类不会删掉插件，需要先把里面的插件移动到其他分类
+
+            <div class="fb-foot">
+              <span id="fbInfo">—</span>
+              <div class="fb-foot-actions" id="fbActions"></div>
             </div>
           </div>
+
+          <div class="status-line" id="catStatus"></div>
         </section>
 
         <!-- -------------------------- 描述页 -------------------------- -->
@@ -1623,6 +1756,42 @@
   function delFile(path, sha, message) {
     return api('DELETE', '/contents/' + encPath(path),
       { message: message || ('delete ' + path), sha: sha, branch: state.cfg.branch });
+  }
+
+  /* fetch 拿不到上传进度，只有 XHR 的 upload.onprogress 有，所以上传走这里 */
+  function putFileProgress(path, b64, message, sha, onProgress) {
+    return new Promise(function (resolve, reject) {
+      var payload = { message: message || ('upload ' + path), content: b64, branch: state.cfg.branch };
+      if (sha) payload.sha = sha;
+
+      var xhr = new XMLHttpRequest();
+      xhr.open('PUT', 'https://api.github.com/repos/' + state.cfg.slug +
+                       '/contents/' + encPath(path));
+      xhr.setRequestHeader('Authorization', 'Bearer ' + state.cfg.token);
+      xhr.setRequestHeader('Accept', 'application/vnd.github+json');
+      xhr.setRequestHeader('Content-Type', 'application/json');
+
+      if (xhr.upload && onProgress) {
+        xhr.upload.onprogress = function (e) {
+          if (e.lengthComputable && e.total) onProgress(e.loaded / e.total);
+        };
+      }
+      xhr.onload = function () {
+        var data = null;
+        try { data = xhr.responseText ? JSON.parse(xhr.responseText) : null; } catch (e) { data = null; }
+        if (xhr.status >= 200 && xhr.status < 300) { resolve(data); return; }
+        var msg = (data && data.message) || ('HTTP ' + xhr.status);
+        if (xhr.status === 401) msg = 'Token 无效或已过期';
+        if (xhr.status === 403) msg = '权限不足（需要 repo 权限），或文件超过 100 MB';
+        if (xhr.status === 404) msg = '仓库或分支不存在';
+        if (xhr.status === 422) msg = (data && data.message) || '文件过大或校验失败';
+        reject(new Error(msg));
+      };
+      xhr.onerror = function () {
+        reject(new Error('请求没能发出去。若在预览面板里打开，请改用 Chrome / Safari 直接打开 manager.html'));
+      };
+      xhr.send(JSON.stringify(payload));
+    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -2232,38 +2401,105 @@
   /* ------------------------------------------------------------------ */
   /* 上传                                                                */
   /* ------------------------------------------------------------------ */
+  var DEFAULT_UPLOAD_CAT = 'uncategorized';
+
+  function fmtBytes(n) {
+    if (n === null || n === undefined || isNaN(n)) return '—';
+    if (n < 1024) return Math.round(n) + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function uploadProgressUI(on) {
+    var box = $('upProgress');
+    if (!box) return;
+    if (on) {
+      box.removeAttribute('hidden');
+      box.classList.remove('done', 'bad');
+      $('upBar').style.width = '0%';
+      $('upPct').textContent = '0%';
+      $('upSpeed').textContent = '';
+    } else {
+      box.setAttribute('hidden', '');
+    }
+  }
+
+  function paintUpload(pct, name, sizeText, speedText) {
+    if (!$('upProgress')) return;
+    var p = Math.max(0, Math.min(100, pct));
+    $('upBar').style.width = p.toFixed(2) + '%';
+    $('upPct').textContent = (p >= 99.95 ? '100' : p.toFixed(1)) + '%';
+    if (name !== undefined) $('upName').textContent = name;
+    if (sizeText !== undefined) $('upSize').textContent = sizeText;
+    if (speedText !== undefined) $('upSpeed').textContent = speedText;
+  }
+
   function uploadFiles(files) {
     var list = Array.prototype.slice.call(files).filter(function (f) { return /\.deb$/i.test(f.name); });
     if (!list.length) { toast('请选择 .deb 文件', 'warn'); return; }
     if (!state.cfg.token) { toast('请先在设置里连接仓库', 'warn'); go('settings'); return; }
 
-    var slug = ($('upCat') && $('upCat').value) || '';
+    var sel = $('upCat');
+    var slug = sel ? sel.value : DEFAULT_UPLOAD_CAT;
     var dir = slug ? 'debs/' + slug + '/' : 'debs/';
 
-    var idx = 0;
+    var totalBytes = 0;
+    list.forEach(function (f) { totalBytes += (f.size || 0); });
+
+    var idx = 0, doneBytes = 0, t0 = Date.now();
+    var multi = list.length > 1;
+
+    uploadProgressUI(true);
+    paintUpload(0, multi ? '准备上传 ' + list.length + ' 个文件' : list[0].name,
+                '0 B / ' + fmtBytes(totalBytes), '');
+
     function next() {
       if (idx >= list.length) {
+        var cost = ((Date.now() - t0) / 1000).toFixed(1);
+        paintUpload(100, '上传完成 · ' + list.length + ' 个文件',
+                    fmtBytes(totalBytes) + ' 总计', '用时 ' + cost + ' 秒');
+        $('upProgress').classList.add('done');
         setStatus('uploadStatus', '全部上传完成，等待 Actions 构建', 'ok');
         toast('上传完成，共 ' + list.length + ' 个文件', 'ok');
         refreshAll(true);
         return;
       }
-      var file = list[idx++];
-      setStatus('uploadStatus', '正在上传 ' + file.name + '（' + idx + '/' + list.length + '）…', '');
+
+      var file = list[idx];
+      var seq = idx + 1;
+      idx++;
+      var base = doneBytes;
+      var label = (multi ? '[' + seq + '/' + list.length + '] ' : '') + file.name;
+
+      paintUpload(totalBytes ? (base / totalBytes) * 100 : 0, label,
+                  fmtBytes(base) + ' / ' + fmtBytes(totalBytes), '');
+
       tryParseDeb(file).then(function (ctrl) {
         state.parsed[file.name] = ctrl;
-        if (ctrl.__jailbreak && ctrl.__jailbreak !== 'unknown') {
-          setStatus('uploadStatus', '正在上传 ' + file.name + '（' + idx + '/' + list.length +
-            ' · ' + JB_LABELS[ctrl.__jailbreak] + '）…', '');
-        }
       }).catch(function () {}).then(function () {
         return fileToB64(file);
       }).then(function (b64) {
-        return getFile(dir + file.name).then(function (existing) {
-          return putFile(dir + file.name, b64, 'upload: ' + dir + file.name,
-            existing ? existing.sha : null, true);
+        return getFileMeta(dir + file.name).then(function (existing) {
+          return putFileProgress(dir + file.name, b64,
+            'upload: ' + dir + file.name, existing ? existing.sha : null,
+            function (p) {
+              var done = base + (file.size || 0) * p;
+              var pct = totalBytes ? (done / totalBytes) * 100 : p * 100;
+              var secs = (Date.now() - t0) / 1000;
+              var speed = secs > 0.4 ? done / secs : 0;
+              paintUpload(pct, label,
+                fmtBytes(done) + ' / ' + fmtBytes(totalBytes),
+                speed ? fmtBytes(speed) + '/s' : '');
+            });
         });
-      }).then(next).catch(function (err) {
+      }).then(function () {
+        doneBytes += (file.size || 0);
+        next();
+      }).catch(function (err) {
+        $('upProgress').classList.add('bad');
+        paintUpload(totalBytes ? (base / totalBytes) * 100 : 0, label + ' 上传失败',
+                    fmtBytes(base) + ' / ' + fmtBytes(totalBytes), err.message);
         toast(file.name + ' 上传失败：' + err.message, 'bad');
         setStatus('uploadStatus', file.name + ' 上传失败：' + err.message, 'bad');
       });
@@ -2299,68 +2535,322 @@
     return counts;
   }
 
-  function renderCatList() {
-    var host = $('catList');
-    if (!host) return;
-    var cats = allCategories();
-    var counts = listCatCounts();
+  /* ---------- Finder 视图 ---------- */
+  var fb = { dir: '', view: 'icon', sel: [], dragPath: null };
 
+  function folderIcon() {
+    return '<svg viewBox="0 0 64 64" aria-hidden="true">' +
+      '<path d="M5 18a6 6 0 0 1 6-6h12.4c1.6 0 3.2.65 4.3 1.8L31 17h22a6 6 0 0 1 6 6v26a6 6 0 0 1-6 6H11a6 6 0 0 1-6-6V18Z" fill="url(#gFolder)"/>' +
+      '<path d="M5 25h54v24a6 6 0 0 1-6 6H11a6 6 0 0 1-6-6V25Z" fill="url(#gFolderIn)" opacity=".45"/>' +
+      '</svg>';
+  }
+  function debIcon() {
+    return '<svg viewBox="0 0 64 64" aria-hidden="true">' +
+      '<path d="M14 5h23l14 14v40a4 4 0 0 1-4 4H14a4 4 0 0 1-4-4V9a4 4 0 0 1 4-4Z" fill="#fff" stroke="#d2d2d8" stroke-width="1.4"/>' +
+      '<path d="M37 5v14h14" fill="#eaeaef"/>' +
+      '<text x="31" y="45" text-anchor="middle" font-family="-apple-system,system-ui,sans-serif" ' +
+      'font-size="12" font-weight="700" fill="#9d9da5">deb</text>' +
+      '</svg>';
+  }
+
+  function fbKeyOf(el) {
+    return el.getAttribute('data-kind') === 'dir'
+      ? 'dir:' + el.getAttribute('data-dir')
+      : 'file:' + el.getAttribute('data-path');
+  }
+  function entryOfPath(path) {
+    var list = buildEntries();
+    for (var i = 0; i < list.length; i++) if (list[i].deb.path === path) return list[i];
+    return null;
+  }
+
+  function fbGridHtml(folders, files, byPath) {
+    var out = '<div class="fb-grid">';
+    folders.forEach(function (c) {
+      var sel = fb.sel.indexOf('dir:' + c.slug) >= 0 ? ' sel' : '';
+      out += '<div class="fb-item' + sel + '" data-kind="dir" data-dir="' + esc(c.slug) + '"' +
+        ' title="debs/' + esc(c.slug) + '/">' +
+        '<div class="fb-ico">' + folderIcon() + '</div>' +
+        '<div class="fb-name">' + esc(c.name) + '</div>' +
+        '<div class="fb-sub">' + (c.count ? c.count + ' 项' : '空文件夹') + '</div></div>';
+    });
+    files.forEach(function (d) {
+      var e = byPath[d.path];
+      var sel = fb.sel.indexOf('file:' + d.path) >= 0 ? ' sel' : '';
+      var label = (e && e.name) || d.name.replace(/\.deb$/i, '');
+      out += '<div class="fb-item' + sel + '" data-kind="file" data-path="' + esc(d.path) + '"' +
+        ' draggable="true" title="' + esc(d.name) + '">' +
+        '<div class="fb-ico">' + debIcon() + '</div>' +
+        '<div class="fb-name">' + esc(label) + '</div>' +
+        '<div class="fb-sub">' + fmtBytes(d.size) + '</div></div>';
+    });
+    return out + '</div>';
+  }
+
+  function fbListHtml(folders, files, byPath) {
+    var rows = '';
+    folders.forEach(function (c) {
+      var sel = fb.sel.indexOf('dir:' + c.slug) >= 0 ? ' class="sel"' : '';
+      rows += '<tr data-kind="dir" data-dir="' + esc(c.slug) + '"' + sel + '>' +
+        '<td><div class="fb-cell">' + folderIcon() + esc(c.name) + '</div></td>' +
+        '<td>文件夹</td><td class="num">' + c.count + ' 项</td></tr>';
+    });
+    files.forEach(function (d) {
+      var e = byPath[d.path];
+      var label = (e && e.name) || d.name;
+      var sel = fb.sel.indexOf('file:' + d.path) >= 0 ? ' class="sel"' : '';
+      rows += '<tr data-kind="file" data-path="' + esc(d.path) + '" draggable="true"' + sel + '>' +
+        '<td><div class="fb-cell">' + debIcon() + esc(label) + '</div></td>' +
+        '<td>' + esc(d.name) + '</td><td class="num">' + fmtBytes(d.size) + '</td></tr>';
+    });
+    return '<table class="fb-list"><thead><tr><th>名称</th><th>文件</th><th>大小</th></tr></thead>' +
+      '<tbody>' + rows + '</tbody></table>';
+  }
+
+  function renderFinder() {
+    var host = $('fbMain');
+    if (!host) return;
+
+    var cats = allCategories();
     if ($('navCatCount')) $('navCatCount').textContent = cats.length;
 
-    if (!cats.length) {
-      host.innerHTML = '<div class="empty"><svg class="i"><use href="#i-folder"/></svg>' +
-        '还没有分类。用上面的表单建一个，或直接在 debs/ 下新建子目录</div>';
+    var crumb = $('fbCrumb');
+    if (crumb) {
+      crumb.innerHTML = fb.dir
+        ? '<span class="crumb" data-dir="">分类</span><span class="sep">›</span><span>' +
+          esc(catNameOf(fb.dir)) + '</span>'
+        : '<span>分类</span>';
+    }
+    if ($('fbBack')) $('fbBack').disabled = !fb.dir;
+
+    if (!state.cfg.token) {
+      host.innerHTML = '<div class="empty">连接仓库后加载</div>';
+      renderFBFoot(0, 0);
       return;
     }
 
-    host.innerHTML = cats.map(function (c, i) {
-      var n = counts[c.slug] || 0;
-      return '<div class="row pkg-row" data-slug="' + esc(c.slug) + '">' +
-        '<div class="pkg-ico" style="display:flex;align-items:center;justify-content:center;color:var(--accent)">' +
-          '<svg class="i"><use href="#i-folder"/></svg></div>' +
-        '<div class="pkg-main">' +
-          '<div class="pkg-title"><span class="name">' + esc(c.name) + '</span>' +
-            '<span class="tag tag-ver">debs/' + esc(c.slug) + '/</span></div>' +
-          '<div class="pkg-sub">' + n + ' 个包' + (n ? '' : ' · 空目录') + '</div>' +
-        '</div>' +
-        '<div class="pkg-side">' +
-          '<button class="btn btn-sm" data-act="rename" title="重命名"><svg class="i"><use href="#i-edit"/></svg></button>' +
-          '<button class="btn btn-sm" data-act="up" title="上移"' + (i === 0 ? ' disabled' : '') + '><svg class="i"><use href="#i-up"/></svg></button>' +
-          '<button class="btn btn-sm" data-act="down" title="下移"' + (i === cats.length - 1 ? ' disabled' : '') + '><svg class="i"><use href="#i-down"/></svg></button>' +
-          '<button class="btn btn-sm btn-danger" data-act="del" title="删除"><svg class="i"><use href="#i-trash"/></svg></button>' +
-        '</div>' +
-      '</div>';
-    }).join('');
+    var entries = (state.debs && state.debs.length) ? buildEntries() : [];
+    var byPath = {};
+    entries.forEach(function (e) { byPath[e.deb.path] = e; });
 
-    Array.prototype.forEach.call(host.querySelectorAll('button[data-act]'), function (btn) {
-      btn.addEventListener('click', function () {
-        var row = btn.closest('.pkg-row');
-        if (!row) return;
-        var slug = row.getAttribute('data-slug');
-        var act = btn.getAttribute('data-act');
-        if (act === 'rename') renameCategory(slug);
-        else if (act === 'up') shiftCategory(slug, -1);
-        else if (act === 'down') shiftCategory(slug, 1);
-        else if (act === 'del') deleteCategory(slug);
+    var folders = [];
+    if (!fb.dir) {
+      var counts = listCatCounts();
+      folders = cats.map(function (c) {
+        return { slug: c.slug, name: c.name, count: counts[c.slug] || 0 };
       });
+    }
+
+    var files = (state.debs || []).filter(function (d) { return (d.dir || '') === fb.dir; });
+
+    if (!folders.length && !files.length) {
+      host.innerHTML = '<div class="empty">' +
+        (fb.dir ? '这个文件夹是空的，把插件拖进来即可归类'
+                : 'debs/ 里还没有插件，先到「插件管理」上传一个 .deb') + '</div>';
+      renderFBFoot(0, 0);
+      return;
+    }
+
+    host.innerHTML = fb.view === 'list'
+      ? fbListHtml(folders, files, byPath)
+      : fbGridHtml(folders, files, byPath);
+
+    renderFBFoot(folders.length + files.length, fb.sel.length);
+  }
+
+  function renderFBFoot(total, selCount) {
+    var info = $('fbInfo');
+    if (info) {
+      info.textContent = (fb.dir ? catNameOf(fb.dir) + ' · ' : '') + total + ' 项' +
+        (selCount ? '，已选 ' + selCount + ' 项' : '');
+    }
+
+    var act = $('fbActions');
+    if (!act) return;
+    act.innerHTML = '';
+    if (!selCount) return;
+
+    if (selCount === 1 && fb.sel[0].indexOf('dir:') === 0) {
+      var slug = fb.sel[0].slice(4);
+      act.innerHTML =
+        '<button class="btn btn-sm" data-fact="rename">重命名</button>' +
+        '<button class="btn btn-sm btn-danger" data-fact="del">删除</button>';
+      act.querySelector('[data-fact="rename"]').onclick = function () { renameCategory(slug); };
+      act.querySelector('[data-fact="del"]').onclick = function () { deleteCategory(slug); };
+      return;
+    }
+
+    var allFiles = fb.sel.every(function (k) { return k.indexOf('file:') === 0; });
+    if (!allFiles) return;
+
+    var opts = '<option value="">移动到…</option>';
+    if (fb.dir) opts += '<option value="__root__">根目录（debs/）</option>';
+    allCategories().forEach(function (c) {
+      if (c.slug === fb.dir) return;
+      opts += '<option value="' + esc(c.slug) + '">' + esc(c.name) + '</option>';
+    });
+
+    act.innerHTML = '<select class="fb-select" id="fbMoveSel">' + opts + '</select>';
+
+    var selEl = act.querySelector('#fbMoveSel');
+    selEl.onchange = function () {
+      var v = selEl.value;
+      if (!v) return;
+      selEl.value = '';
+      batchMove(fb.sel.map(function (k) { return k.slice(5); }), v === '__root__' ? '' : v);
+    };
+  }
+
+  function dropFileTo(path, slug) {
+    if (slug === null) return;
+    var deb = (state.debs || []).filter(function (d) { return d.path === path; })[0];
+    if (!deb || (deb.dir || '') === slug) return;
+
+    var entry = entryOfPath(path);
+    if (!entry) return;
+
+    setStatus('catStatus', '正在移动到 ' + (slug ? '「' + catNameOf(slug) + '」' : '根目录') + '…', '');
+    moveDeb(entry, slug).then(function () {
+      toast('已移动 ' + deb.name, 'ok');
+      setStatus('catStatus', '', '');
+      fb.sel = [];
+      return refreshAll(true);
+    }).catch(function (err) {
+      setStatus('catStatus', '移动失败：' + err.message, 'bad');
+      toast('移动失败：' + err.message, 'bad');
+      renderFinder();
     });
   }
+
+  function batchMove(paths, slug) {
+    var n = 0;
+    function step() {
+      if (n >= paths.length) {
+        toast('已移动 ' + paths.length + ' 个插件', 'ok');
+        setStatus('catStatus', '', '');
+        fb.sel = [];
+        refreshAll(true);
+        return;
+      }
+      var p = paths[n++];
+      var e = entryOfPath(p);
+      if (!e) { step(); return; }
+      setStatus('catStatus', '正在移动 ' + n + '/' + paths.length + '…', '');
+      moveDeb(e, slug).then(step).catch(function (err) {
+        setStatus('catStatus', '移动失败：' + err.message, 'bad');
+        toast('移动失败：' + err.message, 'bad');
+        refreshAll(true);
+      });
+    }
+    step();
+  }
+
+  /* 事件只绑一次，内容重建不影响 */
+  function bindFinderOnce() {
+    var host = $('fbMain');
+    if (!host || host.dataset.bound) return;
+    host.dataset.bound = '1';
+
+    host.addEventListener('click', function (ev) {
+      if (ev.target.closest('#fbMoveSel')) return;
+      var el = ev.target.closest('[data-kind]');
+      if (!el) {
+        if (fb.sel.length) { fb.sel = []; renderFinder(); }
+        return;
+      }
+      var key = fbKeyOf(el);
+      if (ev.metaKey || ev.ctrlKey) {
+        var i = fb.sel.indexOf(key);
+        if (i >= 0) fb.sel.splice(i, 1); else fb.sel.push(key);
+      } else {
+        fb.sel = [key];
+      }
+      renderFinder();
+    });
+
+    host.addEventListener('dblclick', function (ev) {
+      var el = ev.target.closest('[data-kind]');
+      if (!el) return;
+      if (el.getAttribute('data-kind') === 'dir') {
+        fb.dir = el.getAttribute('data-dir');
+        fb.sel = [];
+        renderFinder();
+      } else {
+        var e = entryOfPath(el.getAttribute('data-path'));
+        if (e) openEditor(e);
+      }
+    });
+
+    host.addEventListener('dragstart', function (ev) {
+      var el = ev.target.closest('[data-kind="file"]');
+      if (!el) return;
+      var p = el.getAttribute('data-path');
+      fb.dragPath = p;
+      ev.dataTransfer.setData('text/plain', p);
+      ev.dataTransfer.effectAllowed = 'move';
+    });
+
+    host.addEventListener('dragover', function (ev) {
+      if (!fb.dragPath) return;
+      ev.preventDefault();
+      ev.dataTransfer.dropEffect = 'move';
+      var el = ev.target.closest('[data-kind="dir"]');
+      Array.prototype.forEach.call(host.querySelectorAll('.drop-hint'), function (n) {
+        if (n !== el) n.classList.remove('drop-hint');
+      });
+      if (el) {
+        el.classList.add('drop-hint');
+        host.classList.remove('over-root');
+      } else if (fb.dir) {
+        host.classList.add('over-root');
+      }
+    });
+
+    host.addEventListener('dragleave', function (ev) {
+      if (ev.target === host) host.classList.remove('over-root');
+    });
+
+    host.addEventListener('dragend', function () {
+      fb.dragPath = null;
+      host.classList.remove('over-root');
+      Array.prototype.forEach.call(host.querySelectorAll('.drop-hint'), function (n) {
+        n.classList.remove('drop-hint');
+      });
+    });
+
+    host.addEventListener('drop', function (ev) {
+      ev.preventDefault();
+      var p = ev.dataTransfer.getData('text/plain') || fb.dragPath;
+      var el = ev.target.closest('[data-kind="dir"]');
+      var slug = el ? el.getAttribute('data-dir') : (fb.dir ? '' : null);
+      fb.dragPath = null;
+      if (p) dropFileTo(p, slug);
+    });
+  }
+
+  function renderCatList() { renderFinder(); }
 
   function fillUploadCats() {
     var sel = $('upCat');
     if (!sel) return;
     var cur = sel.value;
-    var html = '<option value="">暂不分类（debs/ 根目录）</option>';
+
+    var html = '<option value="' + DEFAULT_UPLOAD_CAT + '">未分类（debs/' +
+               DEFAULT_UPLOAD_CAT + '/）</option>' +
+               '<option value="">根目录（debs/，会按 deb 自带 Section 分类）</option>';
     allCategories().forEach(function (c) {
-      html += '<option value="' + esc(c.slug) + '">' + esc(c.name) +
-              '（debs/' + esc(c.slug) + '/）</option>';
+      if (c.slug === DEFAULT_UPLOAD_CAT) return;
+      html += '<option value="' + esc(c.slug) + '">' + esc(c.name) + '</option>';
     });
     sel.innerHTML = html;
+
+    var restored = false;
     if (cur) {
       Array.prototype.forEach.call(sel.options, function (opt) {
-        if (opt.value === cur) sel.value = cur;
+        if (!restored && opt.value === cur) { sel.value = cur; restored = true; }
       });
     }
+    if (!restored) sel.value = DEFAULT_UPLOAD_CAT;
   }
 
   function jbOptionsHtml(selected) {
@@ -2392,30 +2882,33 @@
   }
 
   function addCategory() {
-    var name = ($('catName').value || '').trim();
-    var rawSlug = ($('catSlug').value || '').trim();
-    var slug = slugifyCat(rawSlug || name);
+    var name = prompt('新建文件夹\n\n显示名称（Cydia 里看到的分类，可以用中文）\n例如：插件 / 主题 / 工具');
+    if (name === null) return;
+    name = String(name).trim();
+    if (!name) { toast('名称不能为空', 'warn'); return; }
+
+    var rawSlug = prompt('文件夹名（debs/ 下的目录）\n只能用英文小写字母、数字和短横线，例如 tweaks',
+                         slugifyCat(name) || '');
+    if (rawSlug === null) return;
+    var slug = slugifyCat(String(rawSlug).trim() || name);
 
     if (!slug) {
-      setStatus('catStatus', '目录名要用英文小写字母、数字或短横线，例如 tweaks', 'bad');
+      setStatus('catStatus', '文件夹名要用英文小写字母、数字或短横线，例如 tweaks', 'bad');
       return;
     }
-    var exists = allCategories().some(function (c) { return c.slug === slug; });
-    if (exists) {
+    if (allCategories().some(function (c) { return c.slug === slug; })) {
       setStatus('catStatus', '分类「' + slug + '」已经存在', 'bad');
       return;
     }
 
     var next = allCategories();
-    next.push({ slug: slug, name: name || prettifyCat(slug), order: next.length + 1 });
+    next.push({ slug: slug, name: name, order: next.length + 1 });
     state.categories = normalizeCats(next);
 
-    setStatus('catStatus', '正在保存…', '');
+    setStatus('catStatus', '正在创建…', '');
     saveCategories('add category: ' + slug).then(function () {
-      $('catName').value = '';
-      $('catSlug').value = '';
-      setStatus('catStatus', '已创建「' + catNameOf(slug) + '」，上传插件时可直接选它', 'ok');
-      toast('已创建分类 ' + catNameOf(slug), 'ok');
+      setStatus('catStatus', '已创建「' + name + '」，可以把插件拖进去了', 'ok');
+      toast('已创建文件夹 ' + name, 'ok');
     }).catch(function (err) {
       setStatus('catStatus', '创建失败：' + err.message, 'bad');
     });
@@ -2458,6 +2951,10 @@
   }
 
   function deleteCategory(slug) {
+    if (slug === DEFAULT_UPLOAD_CAT) {
+      toast('「未分类」是上传的默认落点，不能删除', 'warn');
+      return;
+    }
     var n = listCatCounts()[slug] || 0;
     if (n) {
       toast('「' + catNameOf(slug) + '」里还有 ' + n + ' 个插件，请先移动到其他分类', 'warn');
@@ -2468,6 +2965,7 @@
     state.categories = allCategories().filter(function (c) { return c.slug !== slug; })
       .map(function (c, i) { return { slug: c.slug, name: c.name, order: i + 1 }; });
     saveCategories('delete category: ' + slug).then(function () {
+      fb.sel = [];
       toast('已删除分类', 'ok');
     }).catch(function (err) {
       toast('删除失败：' + err.message, 'bad');
@@ -2938,20 +3436,35 @@
     $('btnSaveRepo').addEventListener('click', function () {
       saveRepoForm().catch(function () {});
     });
-    $('btnAddCat').addEventListener('click', addCategory);
-    $('catSlug').addEventListener('keydown', function (e) {
-      if (e.key === 'Enter') { e.preventDefault(); addCategory(); }
-    });
-    // 填目录名时如果名称是英文，自动同步一份
-    $('catName').addEventListener('input', function () {
-      var slugEl = $('catSlug');
-      if (slugEl.dataset.touched) return;
-      var guess = slugifyCat($('catName').value);
-      if (guess) slugEl.value = guess;
-    });
-    $('catSlug').addEventListener('input', function () {
-      $('catSlug').dataset.touched = '1';
-    });
+    bindFinderOnce();
+    if ($('fbNew')) $('fbNew').addEventListener('click', addCategory);
+    if ($('fbBack')) {
+      $('fbBack').addEventListener('click', function () {
+        fb.dir = '';
+        fb.sel = [];
+        renderFinder();
+      });
+    }
+    if ($('fbSeg')) {
+      $('fbSeg').addEventListener('click', function (ev) {
+        var btn = ev.target.closest('.fbseg-btn');
+        if (!btn) return;
+        fb.view = btn.getAttribute('data-v');
+        Array.prototype.forEach.call($('fbSeg').querySelectorAll('.fbseg-btn'), function (b) {
+          b.classList.toggle('active', b === btn);
+        });
+        renderFinder();
+      });
+    }
+    if ($('fbCrumb')) {
+      $('fbCrumb').addEventListener('click', function (ev) {
+        if (ev.target.getAttribute('data-dir') === '') {
+          fb.dir = '';
+          fb.sel = [];
+          renderFinder();
+        }
+      });
+    }
     $('btnBindDomain').addEventListener('click', bindDomain);
     $('btnCheckDns').addEventListener('click', checkDns);
     $('repoDomain').addEventListener('input', syncDomainUI);

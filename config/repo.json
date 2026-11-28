@@ -8,7 +8,13 @@
   "maintainer": "YourName <you@example.com>",
   "author": "MrY0000",
   "section": "Tweaks",
-  "categories": [],
+  "categories": [
+    {
+      "slug": "uncategorized",
+      "name": "未分类",
+      "order": 999
+    }
+  ],
   "architectures": [
     "iphoneos-arm",
     "iphoneos-arm64"
