@@ -621,6 +621,43 @@
     cursor: pointer;
   }
 
+  /* ---------- 右键菜单 ---------- */
+  .ctx-menu, .ctx-sub {
+    position: fixed; z-index: 92; min-width: 172px; padding: 4px;
+    background: var(--bg-elev); border: 1px solid var(--line-2);
+    border-radius: 9px; box-shadow: var(--shadow-lg);
+    font-size: 12.5px; color: var(--text); display: none;
+  }
+  .ctx-menu.open, .ctx-sub.open { display: block; }
+  .ctx-sub { min-width: 186px; max-height: 320px; overflow-y: auto; }
+  .ctx-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 6px 10px; border-radius: 6px; cursor: default;
+    white-space: nowrap; user-select: none;
+  }
+  .ctx-item .i { width: 14px; height: 14px; opacity: .75; }
+  .ctx-item:hover { background: var(--accent); color: #fff; }
+  .ctx-item:hover .i { opacity: 1; }
+  .ctx-item.danger { color: var(--red); }
+  .ctx-item.danger:hover { background: var(--red); color: #fff; }
+  .ctx-item.dim { opacity: .4; pointer-events: none; }
+  .ctx-k { margin-left: auto; font-size: 10.5px; opacity: .55; padding-left: 14px; }
+  .ctx-sep { height: 1px; margin: 4px 6px; background: var(--line); }
+  .ctx-title {
+    padding: 5px 10px 3px; font-size: 10.5px; color: var(--text-3);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px;
+  }
+
+  /* ---------- 源图标 ---------- */
+  .icon-row { display: flex; align-items: center; gap: 14px; }
+  .icon-box {
+    width: 68px; height: 68px; border-radius: 15px; flex: 0 0 68px;
+    border: 1px solid var(--line-2); background: var(--fill);
+    display: flex; align-items: center; justify-content: center;
+    overflow: hidden; color: var(--text-3); font-size: 10.5px;
+  }
+  .icon-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
   /* ---------- Empty state ---------- */
   .empty {
     text-align: center; padding: 38px 20px;
@@ -1451,6 +1488,27 @@
                 </div>
               </div>
             </div>
+          </div>
+
+          <div class="section">
+            <h2 class="section-title">源图标</h2>
+            <div class="list">
+              <div class="row">
+                <div class="icon-row">
+                  <div class="icon-box" id="iconBox">未设置</div>
+                  <div>
+                    <div style="font-size:13px;margin-bottom:2px">Cydia / Sileo 里显示的源图标</div>
+                    <div class="row-hint" style="margin:0">上传后会存为 <code>icons/repo.png</code>，构建时生成 512×512 的 <code>CydiaIcon.png</code></div>
+                  </div>
+                </div>
+                <div class="fb-foot-actions">
+                  <button class="btn btn-sm" id="btnPickIcon">选择图片</button>
+                  <button class="btn btn-sm" id="btnPreviewIcon" title="在浏览器里看线上效果">预览</button>
+                </div>
+              </div>
+            </div>
+            <input type="file" id="iconInput" accept="image/png,image/jpeg,image/webp" hidden>
+            <div class="status-line" id="iconStatus"></div>
           </div>
 
           <div class="section">
@@ -2564,6 +2622,32 @@
     return null;
   }
 
+  /* 只切换选中样式，不重建 DOM。
+     之前每次点击都 renderFinder() 重建整块，第二次点击落在新节点上，
+     浏览器会判定为「不同目标」而不再派发 dblclick，双击进目录因此失效。 */
+  function fbPaintSel() {
+    var host = $('fbMain');
+    if (!host) return;
+    var items = host.querySelectorAll('[data-kind]');
+    Array.prototype.forEach.call(items, function (el) {
+      if (fb.sel.indexOf(fbKeyOf(el)) >= 0) el.classList.add('sel');
+      else el.classList.remove('sel');
+    });
+    renderFBFoot(items.length, fb.sel.length);
+  }
+
+  function fbOpenEl(el) {
+    if (!el) return;
+    if (el.getAttribute('data-kind') === 'dir') {
+      fb.dir = el.getAttribute('data-dir');
+      fb.sel = [];
+      renderFinder();
+    } else {
+      var e = entryOfPath(el.getAttribute('data-path'));
+      if (e) openEditor(e);
+    }
+  }
+
   function fbGridHtml(folders, files, byPath) {
     var out = '<div class="fb-grid">';
     folders.forEach(function (c) {
@@ -2684,7 +2768,6 @@
     if (!allFiles) return;
 
     var opts = '<option value="">移动到…</option>';
-    if (fb.dir) opts += '<option value="__root__">根目录（debs/）</option>';
     allCategories().forEach(function (c) {
       if (c.slug === fb.dir) return;
       opts += '<option value="' + esc(c.slug) + '">' + esc(c.name) + '</option>';
@@ -2745,6 +2828,268 @@
     step();
   }
 
+  /* ------------------------------------------------------------------ */
+  /* 源图标                                                              */
+  /* ------------------------------------------------------------------ */
+  var ICON_SIZE = 512;
+
+  /* config.icon 指向的文件，默认 icons/repo.png；构建时会复制成根目录的 CydiaIcon.png */
+  function iconPath() {
+    var p = state.repo && state.repo.icon ? String(state.repo.icon) : '';
+    if (!/^icons\/[\w.-]+\.(png|jpe?g|webp)$/i.test(p)) return 'icons/repo.png';
+    return p;
+  }
+
+  function setIconBox(dataUrl) {
+    var box = $('iconBox');
+    if (!box) return;
+    box.innerHTML = dataUrl ? '<img src="' + esc(dataUrl) + '" alt="源图标">' : '未设置';
+  }
+
+  function loadIconPreview() {
+    if (!$('iconBox')) return Promise.resolve();
+    if (!state.cfg.token) { setIconBox(''); return Promise.resolve(); }
+    return api('GET', '/contents/' + encPath(iconPath()) + '?ref=' + encodeURIComponent(state.cfg.branch))
+      .then(function (data) {
+        if (!data || Array.isArray(data) || !data.content) throw new Error('empty');
+        setIconBox('data:image/png;base64,' + String(data.content).replace(/\s+/g, ''));
+        setStatus('iconStatus', '', '');
+      })
+      .catch(function () {
+        setIconBox('');
+        setStatus('iconStatus', '仓库里还没有图标文件', '');
+      });
+  }
+
+  /* 统一压成 512×512 透明底 PNG：Cydia 对图标尺寸很挑剔，非正方形的图会被裁歪 */
+  function imageToIconPng(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var cv = document.createElement('canvas');
+          cv.width = ICON_SIZE;
+          cv.height = ICON_SIZE;
+          var ctx = cv.getContext('2d');
+          var scale = Math.min(ICON_SIZE / img.width, ICON_SIZE / img.height);
+          var w = Math.max(1, Math.round(img.width * scale));
+          var h = Math.max(1, Math.round(img.height * scale));
+          ctx.drawImage(img, (ICON_SIZE - w) / 2, (ICON_SIZE - h) / 2, w, h);
+          var b64 = cv.toDataURL('image/png').split(',')[1];
+          URL.revokeObjectURL(url);
+          resolve(b64);
+        } catch (e) {
+          URL.revokeObjectURL(url);
+          reject(e);
+        }
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error('这个文件不是有效的图片'));
+      };
+      img.src = url;
+    });
+  }
+
+  function uploadIcon(file) {
+    if (!file) return;
+    if (!state.cfg.token) { toast('请先在设置里连接仓库', 'warn'); return; }
+    if (file.size > 8 * 1024 * 1024) {
+      setStatus('iconStatus', '图片太大，请控制在 8 MB 以内', 'bad');
+      return;
+    }
+    setStatus('iconStatus', '正在处理图片…', '');
+    imageToIconPng(file).then(function (b64) {
+      setStatus('iconStatus', '正在提交到仓库…', '');
+      var path = iconPath();
+      return getFileMeta(path).then(function (meta) {
+        return putFile(path, b64, 'update repo icon: ' + path, meta ? meta.sha : null, true);
+      }).then(function () {
+        setIconBox('data:image/png;base64,' + b64);
+        setStatus('iconStatus', '已提交，等 Actions 构建完成后生效（Cydia / Sileo 可能要清一下源缓存）', 'ok');
+        toast('源图标已更新', 'ok');
+      });
+    }).catch(function (err) {
+      setStatus('iconStatus', '更新失败：' + err.message, 'bad');
+      toast('图标更新失败：' + err.message, 'bad');
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 右键菜单                                                            */
+  /* ------------------------------------------------------------------ */
+  var ctxState = { kind: '', slug: '', path: '' };
+
+  /* 菜单节点每次打开都新建一个，挂到 body 上，关掉时删除。
+     用 class 定位（不依赖 id），方便同时存在主菜单和子菜单。 */
+  function mountPanel(cls, html, x, y) {
+    var old = document.querySelectorAll('.' + cls);
+    Array.prototype.forEach.call(old, function (n) {
+      if (n.parentNode) n.parentNode.removeChild(n);
+    });
+    var el = document.createElement('div');
+    el.className = cls + ' open';
+    el.innerHTML = html;
+    el.style.left = x + 'px';
+    el.style.top = y + 'px';
+    document.body.appendChild(el);
+    placePanel(el, x, y);   /* 量到实际尺寸后再夹进视口 */
+    return el;
+  }
+
+  function closeCtx() {
+    var list = document.querySelectorAll('.ctx-menu, .ctx-sub');
+    Array.prototype.forEach.call(list, function (n) {
+      if (n.parentNode) n.parentNode.removeChild(n);
+    });
+    ctxState = { kind: '', slug: '', path: '' };
+  }
+
+  function ctxItem(act, icon, label, cls, hint) {
+    return '<div class="ctx-item' + (cls ? ' ' + cls : '') + '" data-act="' + act + '">' +
+      '<svg class="i"><use href="#' + icon + '"/></svg><span>' + esc(label) + '</span>' +
+      (hint ? '<span class="ctx-k">' + hint + '</span>' : '') + '</div>';
+  }
+
+  function placePanel(el, x, y) {
+    var w = el.offsetWidth, h = el.offsetHeight;
+    el.style.left = Math.max(8, Math.min(x, window.innerWidth - w - 8)) + 'px';
+    el.style.top = Math.max(8, Math.min(y, window.innerHeight - h - 8)) + 'px';
+  }
+
+  function openCtx(x, y, el) {
+    closeSub();
+
+    var html = '';
+    if (!el) {
+      ctxState = { kind: 'empty', slug: '', path: '' };
+      html = ctxItem('newdir', 'i-plus', '新建文件夹') +
+             '<div class="ctx-sep"></div>' +
+             ctxItem('refresh', 'i-refresh', '刷新列表');
+    } else if (el.getAttribute('data-kind') === 'dir') {
+      var slug = el.getAttribute('data-dir');
+      ctxState = { kind: 'dir', slug: slug, path: '' };
+      html = '<div class="ctx-title">' + esc(catNameOf(slug)) + '</div>' +
+             ctxItem('open', 'i-folder', '打开') +
+             ctxItem('rename', 'i-edit', '重命名') +
+             '<div class="ctx-sep"></div>' +
+             ctxItem('del', 'i-trash', '删除文件夹', 'danger');
+    } else {
+      var path = el.getAttribute('data-path');
+      var entry = entryOfPath(path);
+      var label = (entry && entry.name) || path.split('/').pop();
+      ctxState = { kind: 'file', slug: '', path: path };
+      var multi = fb.sel.filter(function (k) { return k.indexOf('file:') === 0; }).length;
+      html = '<div class="ctx-title">' + esc(label) + (multi > 1 ? '　+' + (multi - 1) : '') + '</div>' +
+             ctxItem('edit', 'i-edit', '编辑信息') +
+             ctxItem('move', 'i-folder', '移动到', null, '›') +
+             '<div class="ctx-sep"></div>' +
+             ctxItem('del', 'i-trash', multi > 1 ? '删除 ' + multi + ' 个' : '删除', 'danger');
+    }
+
+    var menu = mountPanel('ctx-menu', html, x, y);
+
+    var moveBtn = menu.querySelector('[data-act="move"]');
+    if (moveBtn) {
+      moveBtn.addEventListener('mouseenter', function () {
+        var r = moveBtn.getBoundingClientRect();
+        openMoveSub(r.right - 6, r.top - 6);
+      });
+    }
+    Array.prototype.forEach.call(menu.querySelectorAll('.ctx-item'), function (it) {
+      if (it.getAttribute('data-act') === 'move') return;
+      it.addEventListener('mouseenter', closeSub);
+    });
+  }
+
+  function closeSub() {
+    var list = document.querySelectorAll('.ctx-sub');
+    Array.prototype.forEach.call(list, function (n) {
+      if (n.parentNode) n.parentNode.removeChild(n);
+    });
+  }
+
+  function openMoveSub(x, y) {
+    var html = '<div class="ctx-title">移动到</div>';
+    var n = 0;
+    allCategories().forEach(function (c) {
+      if (c.slug === fb.dir) return;
+      n++;
+      html += '<div class="ctx-item" data-slug="' + esc(c.slug) + '">' +
+        '<svg class="i"><use href="#i-folder"/></svg><span>' + esc(c.name) + '</span></div>';
+    });
+    if (!n) html += '<div class="ctx-item dim"><span>没有其它分类</span></div>';
+    mountPanel('ctx-sub', html, x, y);
+  }
+
+  function ctxSelectedFiles() {
+    var list = fb.sel.filter(function (k) { return k.indexOf('file:') === 0; })
+      .map(function (k) { return k.slice(5); });
+    if (!list.length && ctxState.path) list = [ctxState.path];
+    return list;
+  }
+
+  function ctxRun(act) {
+    var c = ctxState;
+    if (act === 'newdir') { closeCtx(); addCategory(); return; }
+    if (act === 'refresh') { closeCtx(); refreshAll(false); return; }
+    if (act === 'open') { closeCtx(); fb.dir = c.slug; fb.sel = []; renderFinder(); return; }
+    if (act === 'rename') { closeCtx(); renameCategory(c.slug); return; }
+    if (act === 'edit') {
+      closeCtx();
+      var e = entryOfPath(c.path);
+      if (e) openEditor(e);
+      return;
+    }
+    if (act === 'del') {
+      if (c.kind === 'dir') { closeCtx(); deleteCategory(c.slug); }
+      else { var paths = ctxSelectedFiles(); closeCtx(); deleteSelectedFiles(paths); }
+    }
+  }
+
+  function deleteSelectedFiles(paths) {
+    var list = (paths || []).filter(Boolean);
+    if (!list.length) return;
+    var names = list.map(function (p) { return p.split('/').pop(); });
+    var msg = list.length === 1
+      ? '确定要删除 ' + names[0] + ' 吗？\n\n删除后 Actions 会重建源，该插件将从源中消失。'
+      : '确定要删除这 ' + list.length + ' 个插件吗？\n\n' + names.slice(0, 8).join('\n') +
+        (list.length > 8 ? '\n…' : '') + '\n\n删除后 Actions 会重建源。';
+    if (!confirm(msg)) return;
+
+    var i = 0, failed = 0;
+    function step() {
+      if (i >= list.length) {
+        toast('已删除 ' + (list.length - failed) + ' 个插件' +
+              (failed ? '，' + failed + ' 个失败' : ''), failed ? 'warn' : 'ok');
+        setStatus('catStatus', failed ? ('有 ' + failed + ' 个删除失败') : '', failed ? 'bad' : '');
+        fb.sel = [];
+        refreshAll(true);
+        return;
+      }
+      var p = list[i++];
+      var entry = entryOfPath(p);
+      var deb = (state.debs || []).filter(function (d) { return d.path === p; })[0];
+      if (!entry || !deb) { step(); return; }
+      setStatus('catStatus', '正在删除 ' + i + '/' + list.length + '…', '');
+      delFile(p, deb.sha, 'delete: ' + deb.name)
+        .then(function () {
+          if (entry.key && state.packages[entry.key]) {
+            delete state.packages[entry.key];
+            return commitPackages('remove metadata: ' + entry.key);
+          }
+        })
+        .then(step)
+        .catch(function (err) {
+          failed++;
+          toast('删除失败：' + err.message, 'bad');
+          step();
+        });
+    }
+    step();
+  }
+
   /* 事件只绑一次，内容重建不影响 */
   function bindFinderOnce() {
     var host = $('fbMain');
@@ -2753,9 +3098,10 @@
 
     host.addEventListener('click', function (ev) {
       if (ev.target.closest('#fbMoveSel')) return;
+      closeCtx();
       var el = ev.target.closest('[data-kind]');
       if (!el) {
-        if (fb.sel.length) { fb.sel = []; renderFinder(); }
+        if (fb.sel.length) { fb.sel = []; fbPaintSel(); }
         return;
       }
       var key = fbKeyOf(el);
@@ -2765,20 +3111,28 @@
       } else {
         fb.sel = [key];
       }
-      renderFinder();
+      fbPaintSel();
     });
 
     host.addEventListener('dblclick', function (ev) {
       var el = ev.target.closest('[data-kind]');
       if (!el) return;
-      if (el.getAttribute('data-kind') === 'dir') {
-        fb.dir = el.getAttribute('data-dir');
-        fb.sel = [];
-        renderFinder();
-      } else {
-        var e = entryOfPath(el.getAttribute('data-path'));
-        if (e) openEditor(e);
+      closeCtx();
+      fbOpenEl(el);
+    });
+
+    host.addEventListener('contextmenu', function (ev) {
+      var el = ev.target.closest('[data-kind]');
+      ev.preventDefault();
+      if (el) {
+        var key = fbKeyOf(el);
+        // 右键点在未选中的项上 → 先把它设为当前选中项（和其它文件管理器一致）
+        if (fb.sel.indexOf(key) < 0) {
+          fb.sel = [key];
+          fbPaintSel();
+        }
       }
+      openCtx(ev.clientX, ev.clientY, el);
     });
 
     host.addEventListener('dragstart', function (ev) {
@@ -2822,10 +3176,43 @@
       ev.preventDefault();
       var p = ev.dataTransfer.getData('text/plain') || fb.dragPath;
       var el = ev.target.closest('[data-kind="dir"]');
-      var slug = el ? el.getAttribute('data-dir') : (fb.dir ? '' : null);
+      // 拖到空白处＝移出当前分类，回到「未分类」
+      var slug = el ? el.getAttribute('data-dir') : DEFAULT_UPLOAD_CAT;
       fb.dragPath = null;
       if (p) dropFileTo(p, slug);
     });
+
+    /* 菜单节点是点击时才创建的，所以用事件委托而不是直接绑定 */
+    document.addEventListener('click', function (ev) {
+      var mi = ev.target.closest('.ctx-menu .ctx-item');
+      if (mi) {
+        if (mi.classList.contains('dim')) return;
+        var act = mi.getAttribute('data-act');
+        if (act === 'move') {
+          var r = mi.getBoundingClientRect();
+          openMoveSub(r.right - 6, r.top - 6);
+          return;
+        }
+        ctxRun(act);
+        return;
+      }
+
+      var si = ev.target.closest('.ctx-sub [data-slug]');
+      if (si) {
+        var slug = si.getAttribute('data-slug');
+        var paths = ctxSelectedFiles();
+        closeCtx();
+        if (paths.length) batchMove(paths, slug);
+        return;
+      }
+
+      if (ev.target.closest('.ctx-menu') || ev.target.closest('.ctx-sub')) return;
+      closeCtx();
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key === 'Escape') closeCtx();
+    });
+    window.addEventListener('resize', closeCtx);
   }
 
   function renderCatList() { renderFinder(); }
@@ -3341,6 +3728,7 @@
     fillUploadCats();
     renderDashboard();
     updatePublishInfo();
+    loadIconPreview();
   }
 
   function updatePublishInfo() {
@@ -3435,6 +3823,28 @@
     $('btnSaveRepo').addEventListener('click', function () {
       saveRepoForm().catch(function () {});
     });
+
+    if ($('btnPickIcon')) {
+      $('btnPickIcon').addEventListener('click', function () {
+        if (!state.cfg.token) { toast('请先连接仓库', 'warn'); return; }
+        $('iconInput').click();
+      });
+    }
+    if ($('iconInput')) {
+      $('iconInput').addEventListener('change', function () {
+        var f = this.files && this.files[0];
+        this.value = '';
+        uploadIcon(f);
+      });
+    }
+    if ($('btnPreviewIcon')) {
+      $('btnPreviewIcon').addEventListener('click', function () {
+        var base = pagesUrl();
+        if (!base) { toast('还没有可用的站点地址', 'warn'); return; }
+        window.open(base + '/CydiaIcon.png?t=' + Date.now(), '_blank');
+      });
+    }
+
     bindFinderOnce();
     if ($('fbNew')) $('fbNew').addEventListener('click', addCategory);
     if ($('fbBack')) {
