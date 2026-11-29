@@ -1157,11 +1157,14 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         jb_badge = f'<span class="jb jb-{jb}">{esc(JB_LABELS[jb])}</span>'
         bits = item.get("bits", "unknown")
         bits_badge = f'<span class="bits bits-{bits}">{esc(BITS_LABELS.get(bits, bits))}</span>'
-        # 纯 32 位包：cap 模式进索引但限 iOS < 11；hide 模式完全不进索引
+        # 纯 32 位包：cap 模式进索引但限系统版本；hide 模式完全不进索引
         if bits == "32" and b32_mode == "hide":
             off_note = '<span class="bits-off">· 不在源索引</span>'
         elif bits == "32" and b32_mode == "cap":
-            off_note = f'<span class="bits-off">· 仅 iOS &lt; {esc(b32_max)} 可装</span>'
+            # 用包自己的上界（作者可能写了比 11.0 更严的），别一律写 11.0
+            cap_ver = item.get("iosMax") or b32_max
+            cap_op = "&lt; " if item.get("iosMaxStrict", True) else "≤ "
+            off_note = f'<span class="bits-off">· 仅 iOS {cap_op}{esc(cap_ver)} 可装</span>'
         else:
             off_note = ""
         ios_meta = (" · " + esc(item["iosText"])) if item.get("iosText") else ""
