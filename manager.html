@@ -1406,10 +1406,14 @@
             <h2 class="section-title">高级</h2>
             <div class="list">
               <div class="row row-form">
-                <div class="row-label">32 位插件</div>
+                <div class="row-label">纯 32 位插件</div>
                 <div class="row-ctrl">
-                  <label class="switch"><input type="checkbox" id="repoHide32"><span class="track"></span>源索引里隐藏纯 32 位插件</label>
-                  <div class="row-hint">开启后 Sileo / Cydia 只列 64 位和通用包。32 位老包不会被删除，仍留在 debs/ 里，网页列表也能直接下载；只是不再进 Packages 索引</div>
+                  <select class="mini-select" id="repoBits32" style="max-width:100%">
+                    <option value="cap">加系统上界（推荐）</option>
+                    <option value="hide">不进源索引</option>
+                    <option value="show">原样进索引</option>
+                  </select>
+                  <div class="row-hint"><b>加系统上界</b>：32 位包照常进 Packages，但补一条 <code>firmware (&lt;&lt; 11.0)</code>。iOS 11 以上的 arm64 设备会判为不兼容、装不上，老设备正常安装，一个源地址通吃，和 Chariz 等大源的做法一致。<br><b>不进源索引</b>：Sileo / Cydia 完全看不到，只能从网页下 deb。<br><b>原样进索引</b>：新设备也能看到并安装，装上会闪退，不建议。</div>
                 </div>
               </div>
               <div class="row row-form">
@@ -2342,9 +2346,14 @@
   /* ------------------------------------------------------------------ */
   /* 数据合并                                                            */
   /* ------------------------------------------------------------------ */
-  /* 是否把纯 32 位包从源索引里剔除（设置里可关，默认开） */
-  function hide32() {
-    return !(state.repo && state.repo.hide32 === false);
+  /* 32 位包策略：cap=进索引但加系统上界 / hide=不进索引 / show=原样 */
+  function bits32Mode() {
+    var m = (state.repo && state.repo.bits32) || '';
+    if (m === 'cap' || m === 'hide' || m === 'show') return m;
+    return (state.repo && state.repo.hide32 === false) ? 'show' : 'hide';
+  }
+  function bits32Max() {
+    return (state.repo && state.repo.bits32Max) || '11.0';
   }
 
   function buildEntries() {
@@ -2390,7 +2399,7 @@
         identifier: identifier, name: name, version: version, summary: summary,
         jailbreak: jb, jailbreakBy: jbBy, jailbreakNote: jbNote,
         bits: bits, archText: archText,
-        inIndex: !(bits === '32' && hide32()),
+        inIndex: !(bits === '32' && bits32Mode() === 'hide'),
         pending: !online && !local
       };
     });
@@ -2418,9 +2427,13 @@
       esc(JB_DESC[e.jailbreak] + (e.jailbreakBy === 'override' ? ' · 手动指定' : '') +
           (e.jailbreakNote || '')) + '">' +
       esc(JB_LABELS[e.jailbreak]) + '</span>');
+    var bitsNote = '';
+    if (e.bits === '32') {
+      if (bits32Mode() === 'hide') bitsNote = ' · 当前不进源索引，Sileo/Cydia 里看不到';
+      else if (bits32Mode() === 'cap') bitsNote = ' · 源索引里限 iOS < ' + bits32Max() + '，更高版本的设备会判为不兼容';
+    }
     tags.push('<span class="tag tag-bits-' + esc(e.bits) + '" title="' +
-      esc(BITS_FULL[e.bits] + ' · ' + BITS_DESC[e.bits] +
-          (e.bits === '32' && hide32() ? ' · 当前不进源索引，Sileo/Cydia 里看不到' : '')) + '">' +
+      esc(BITS_FULL[e.bits] + ' · ' + BITS_DESC[e.bits] + bitsNote) + '">' +
       esc(BITS_LABELS[e.bits]) + '</span>');
     if (e.version) tags.push('<span class="tag tag-ver">v' + esc(e.version) + '</span>');
     if (e.meta.featured) tags.push('<span class="tag tag-feat">置顶</span>');
@@ -4163,7 +4176,10 @@
     $('repoLinks').value = (r.links || []).map(function (l) {
       return (l.title || '') + '|' + (l.url || '');
     }).join('\n');
-    if ($('repoHide32')) $('repoHide32').checked = r.hide32 !== false;
+    if ($('repoBits32')) {
+      var b32 = (r && r.bits32) || ((r && r.hide32 === false) ? 'show' : 'cap');
+      $('repoBits32').value = ['cap', 'hide', 'show'].indexOf(b32) >= 0 ? b32 : 'cap';
+    }
     syncDomainUI();
     $('dnsCname').textContent = ($('repoDomain').value.trim() || 'repo.example.com') +
       '　CNAME　' + defaultPagesHost();
@@ -4208,9 +4224,11 @@
       // 域名生效时清掉 baseUrl，防止两处地址打架
       baseUrl: domain ? '' : $('repoBaseUrl').value.trim(),
       customDomain: domain,
-      hide32: $('repoHide32') ? !!$('repoHide32').checked : true,
+      bits32: ($('repoBits32') && $('repoBits32').value) || 'cap',
       links: links
     });
+    // 旧的布尔开关已经由 bits32 取代，别再写回去
+    delete next.hide32;
 
     var btn = $('btnSaveRepo');
     btn.disabled = true;
@@ -4223,6 +4241,8 @@
         if (res && res.content) state.repoSha = res.content.sha;
         if (!opts.silent) toast('源设置已保存', 'ok');
         updatePublishInfo();
+        // 32 位策略变了要立刻反映到插件行的徽标和提示
+        if (typeof renderPkgList === 'function') renderPkgList();
       })
       .catch(function (err) {
         toast('保存失败：' + err.message, 'bad');

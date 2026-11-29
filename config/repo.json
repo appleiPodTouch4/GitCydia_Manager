@@ -32,9 +32,11 @@
   ],
   "architectures": [
     "iphoneos-arm",
-    "iphoneos-arm64"
+    "iphoneos-arm64",
+    "iphoneos-arm64e"
   ],
-  "hide32": true,
+  "bits32": "cap",
+  "bits32Max": "11.0",
   "suite": "stable",
   "codename": "ios",
   "version": "1.0",

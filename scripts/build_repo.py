@@ -813,6 +813,57 @@ def collect_packages(repo_cfg: dict, overrides: dict, base_url: str) -> tuple[li
 
 
 
+BITS32_MODES = ("cap", "hide", "show")
+
+
+def bits32_policy(repo_cfg: dict) -> tuple[str, str]:
+    """32 位包的处理策略。
+
+    cap  ─ 进索引，但补一条 firmware 上界：老设备照常装，iOS 11+ 的 arm64 设备判为不兼容
+    hide ─ 完全不进索引（Sileo / Cydia 里看不到，只能从网页下 deb）
+    show ─ 原样进索引，不加上界（新设备会看到而且能点安装，装上必闪退）
+
+    兼容旧配置：没有 bits32 时读 hide32 布尔值。
+    """
+    raw = str(repo_cfg.get("bits32") or "").strip().lower()
+    if raw not in BITS32_MODES:
+        raw = "show" if repo_cfg.get("hide32") is False else "hide"
+    cap_ver = str(repo_cfg.get("bits32Max") or "11.0").strip() or "11.0"
+    return raw, cap_ver
+
+
+def cap_bits32(entries: list[dict], max_ios: str) -> int:
+    """给纯 32 位包补 firmware (<< max_ios)，返回改动的包数。
+
+    这是 Chariz 那类大源的做法：不拆索引，让每个包自己声明系统上界，
+    客户端按依赖判断兼容性。32 位设备的系统天花板是 iOS 10.3.3，
+    所以 << 11.0 正好把它们全包住，同时把 11+ 的 arm64 设备挡在外面。
+    """
+    dep_line = f"firmware (<< {max_ios})"
+    changed = 0
+    for item in entries:
+        if item.get("bits") != "32":
+            continue
+        fields = item["fields"]
+        parts = [p.strip() for p in (fields.get("Depends") or "").split(",") if p.strip()]
+        # 作者自己已经写了更严的上界（如 Classic YouTube 的 <= 7.0）就别重复加
+        has_upper = any(
+            p.lower().startswith("firmware") and ("<<" in p or "<" in p)
+            for p in parts
+        )
+        if has_upper:
+            continue
+        parts.append(dep_line)
+        fields["Depends"] = ", ".join(parts)
+        item["depends"] = fields["Depends"]
+        fw = parse_firmware_range(fields["Depends"])
+        item["iosMin"], item["iosMax"] = fw["min"], fw["max"]
+        item["iosMaxStrict"] = fw["max_strict"]
+        item["iosText"] = fw["text"]
+        changed += 1
+    return changed
+
+
 def build_packages_file(entries: list[dict]) -> str:
     blocks = [format_control(item["fields"]) for item in entries]
     return "\n\n".join(blocks) + ("\n" if blocks else "")
@@ -1084,7 +1135,7 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
     esc = html.escape
     repo_url = base_url.rstrip("/")
     encoded = repo_url.replace("://", "%3A%2F%2F").replace("/", "%2F")
-    hide32 = repo_cfg.get("hide32", True) is not False
+    b32_mode, b32_max = bits32_policy(repo_cfg)
 
     cards = []
     for item in entries:
@@ -1106,9 +1157,13 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         jb_badge = f'<span class="jb jb-{jb}">{esc(JB_LABELS[jb])}</span>'
         bits = item.get("bits", "unknown")
         bits_badge = f'<span class="bits bits-{bits}">{esc(BITS_LABELS.get(bits, bits))}</span>'
-        # 纯 32 位包默认不进 Packages，Sileo / Cydia 里看不到，网页仍然列出来
-        hidden_32 = hide32 and bits == "32"
-        off_note = '<span class="bits-off">· 不在源索引</span>' if hidden_32 else ""
+        # 纯 32 位包：cap 模式进索引但限 iOS < 11；hide 模式完全不进索引
+        if bits == "32" and b32_mode == "hide":
+            off_note = '<span class="bits-off">· 不在源索引</span>'
+        elif bits == "32" and b32_mode == "cap":
+            off_note = f'<span class="bits-off">· 仅 iOS &lt; {esc(b32_max)} 可装</span>'
+        else:
+            off_note = ""
         ios_meta = (" · " + esc(item["iosText"])) if item.get("iosText") else ""
         cards.append(f"""
       <li class="pkg" data-s="{search_blob}" data-cat="{esc(item['section'])}" data-jb="{esc(jb)}" data-bits="{esc(bits)}">
@@ -1269,15 +1324,21 @@ def main() -> int:
         bits_stat[item["bits"]] = bits_stat.get(item["bits"], 0) + 1
     print("== 架构 " + " · ".join(f"{BITS_LABELS.get(k, k)} {v}" for k, v in bits_stat.items()))
 
-    # 32 位老包默认不进 Sileo/Cydia 的索引（老设备还能从网页直接下 deb）。
-    # 想恢复成「全部显示」就把 config/repo.json 的 hide32 改成 false。
-    hide32 = repo_cfg.get("hide32", True) is not False
+    # 32 位老包的处理策略（config/repo.json 的 bits32）
+    b32_mode, b32_max = bits32_policy(repo_cfg)
     index_entries = entries
-    if hide32:
+    if b32_mode == "cap":
+        changed = cap_bits32(entries, b32_max)
+        if changed:
+            print(f"== 给 {changed} 个纯 32 位插件补 firmware (<< {b32_max})："
+                  f"老设备可装，iOS {b32_max} 以上的设备判为不兼容")
+    elif b32_mode == "hide":
         index_entries = [e for e in entries if e["bits"] != "32"]
         hidden = len(entries) - len(index_entries)
         if hidden:
             print(f"== 源索引隐藏 {hidden} 个纯 32 位插件（Sileo/Cydia 不再显示）")
+    else:
+        print("== 纯 32 位插件原样进索引（新设备会看到并可能误装）")
 
     # 复制 deb
     for item in entries:
@@ -1361,7 +1422,9 @@ def main() -> int:
     (public / "repo-data.json").write_text(json.dumps({
         "repo": {k: v for k, v in repo_cfg.items() if k != "baseUrl"},
         "baseUrl": base_url,
-        "hide32": hide32,
+        "bits32": b32_mode,
+        "bits32Max": b32_max,
+        "hide32": b32_mode == "hide",
         "updated": datetime.now(timezone.utc).isoformat(),
         "categories": [
             dict(c, count=sum(1 for e in entries if e["category"] == c["slug"]))
