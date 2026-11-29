@@ -2386,6 +2386,14 @@
       btn.textContent = '立即更新';
     }
 
+    /* file:// 打开时浏览器写不了文件，服务端也会拒掉写入（Origin 不是 loopback 域名），
+       直接给下载，省得用户看到一条看不懂的 403。 */
+    if (location.protocol === 'file:') {
+      downloadPanelFile();
+      reset();
+      return;
+    }
+
     fetchJsonTimeout(localPanelApi() + '/api/panel/info', 1600)
       .then(function (info) {
         if (!info || typeof info.version !== 'string') throw new Error('no-server');
@@ -2405,12 +2413,15 @@
         setTimeout(function () { location.reload(); }, 700);
       })
       .catch(function (err) {
-        if (err && (err.message === 'no-server' || err.message === 'timeout')) {
+        var msg = (err && err.message) || '';
+        /* 没有本地服务、或服务是不带这个接口的旧版：都退化成下载 */
+        if (msg === 'no-server' || msg === 'timeout' || msg === 'not found' ||
+            /只接受本机页面/.test(msg)) {
           downloadPanelFile();
           reset();
           return;
         }
-        toast('更新失败：' + err.message + '（可手动 git pull 更新）', 'bad');
+        toast('更新失败：' + msg + '（可手动 git pull 更新）', 'bad');
         reset();
       });
   }
