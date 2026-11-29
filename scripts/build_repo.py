@@ -1329,6 +1329,13 @@ def main() -> int:
 
     # 32 位老包的处理策略（config/repo.json 的 bits32）
     b32_mode, b32_max = bits32_policy(repo_cfg)
+    # 旧版面板不认识 bits32，会把 hide32 布尔值写回来。两个字段并存说明有人还在用旧面板：
+    # 构建一律以 bits32 为准（不会被旧面板静默改掉），这里提醒一句去更新面板。
+    if "bits32" in repo_cfg and "hide32" in repo_cfg:
+        print("!! config/repo.json 同时存在 bits32 和 hide32，以 bits32 为准。"
+              "说明有人还在用旧版 manager.html，旧面板上的「隐藏 32 位」开关不会生效，"
+              "让他 git pull 更新面板后重新保存一次设置即可清掉 hide32",
+              file=sys.stderr)
     index_entries = entries
     if b32_mode == "cap":
         changed = cap_bits32(entries, b32_max)
