@@ -8,6 +8,11 @@
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%230071e3'/%3E%3Ctext x='32' y='45' font-family='-apple-system,sans-serif' font-size='36' font-weight='700' fill='white' text-anchor='middle'%3EC%3C/text%3E%3C/svg%3E">
 <title>GitCydia · 源管理</title>
 <script>
+  /* 面板版本：每次改这个文件都要把日期后缀 +1，格式 YYYY.MM.DD.N。
+     面板会拿它和站点上的 manager.html 比对，决定是否提示「有新版本」。 */
+  window.PANEL_VERSION = '2026.11.29.1';
+</script>
+<script>
   /* 尽早应用主题与折叠状态，避免首帧闪烁 */
   (function () {
     try {
@@ -261,6 +266,30 @@
   }
   .topbar-title { font-size: 13px; font-weight: 600; color: var(--text); }
   .topbar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+
+  /* 顶部「面板有新版本」提示条 */
+  .updbar {
+    display: flex; align-items: center; gap: 9px;
+    padding: 9px 20px; font-size: 12.5px;
+    background: rgba(0,113,227,0.13);
+    border-bottom: 1px solid rgba(0,113,227,0.22);
+    color: var(--text); flex: 0 0 auto;
+  }
+  .updbar[hidden] { display: none; }
+  .updbar .i { width: 14px; height: 14px; flex: none; color: #4aa3ff; }
+  .updbar-text { flex: 1; min-width: 0; }
+  .updbar-btn {
+    border: 0; border-radius: 7px; padding: 5px 11px; font-size: 12px;
+    background: var(--accent, #0071e3); color: #fff; cursor: pointer;
+    white-space: nowrap; font-family: inherit;
+  }
+  .updbar-btn:hover { opacity: .9; }
+  .updbar-btn:disabled { opacity: .55; cursor: default; }
+  .updbar-x {
+    border: 0; background: transparent; color: var(--text-3);
+    font-size: 17px; line-height: 1; cursor: pointer; padding: 0 4px;
+  }
+  html[data-theme="light"] .updbar { background: rgba(0,113,227,0.09); }
 
   .icon-btn {
     width: 30px; height: 30px; border-radius: var(--r-sm);
@@ -1097,6 +1126,13 @@
       </div>
     </div>
 
+    <div class="updbar" id="updbar" hidden>
+      <svg class="i"><use href="#i-refresh"/></svg>
+      <span class="updbar-text" id="updbarText"></span>
+      <button class="updbar-btn" id="updbarApply" type="button">立即更新</button>
+      <button class="updbar-x" id="updbarClose" type="button" title="忽略这个版本">×</button>
+    </div>
+
     <div class="content" id="content">
       <div class="content-inner">
 
@@ -1414,6 +1450,16 @@
                     <option value="show">原样进索引</option>
                   </select>
                   <div class="row-hint"><b>加系统上界</b>：32 位包照常进 Packages，但补一条 <code>firmware (&lt;&lt; 11.0)</code>。iOS 11 以上的 arm64 设备会判为不兼容、装不上，老设备正常安装，一个源地址通吃，和 Chariz 等大源的做法一致。<br><b>不进源索引</b>：Sileo / Cydia 完全看不到，只能从网页下 deb。<br><b>原样进索引</b>：新设备也能看到并安装，装上会闪退，不建议。</div>
+                </div>
+              </div>
+              <div class="row row-form">
+                <div class="row-label">面板版本</div>
+                <div class="row-ctrl">
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+                    <span id="panelVerText" style="font-variant-numeric:tabular-nums">v—</span>
+                    <button class="btn" id="btnCheckPanel" type="button">检查更新</button>
+                  </div>
+                  <div class="row-hint">构建时会把根目录的 <code>manager.html</code> 一起发布到站点，面板用这个地址比对版本。发现新版可一键写回本地文件：先备份成 <code>manager.html.bak</code>，再原子替换，然后自动刷新页面。用 <code>file://</code> 直接打开时无法写文件，会改成下载一份新的让你覆盖。</div>
                 </div>
               </div>
               <div class="row row-form">
@@ -2257,6 +2303,150 @@
   function defaultPagesHost() {
     var owner = (state.cfg.slug.split('/')[0] || '').toLowerCase();
     return owner ? owner + '.github.io' : 'owner.github.io';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* 面板自动更新                                                        */
+  /* ------------------------------------------------------------------ */
+  var PANEL_CHECK_KEY = 'gitcydia.panelCheckAt';
+  var PANEL_SKIP_KEY = 'gitcydia.panelSkipVer';
+  var panelPending = '';   /* 远端最新版的 HTML，点「立即更新」时才用 */
+
+  function panelVersion() { return window.PANEL_VERSION || ''; }
+
+  /* x.y.z 逐段比较，a > b 返回正数 */
+  function cmpVer(a, b) {
+    var A = String(a || '').split('.');
+    var B = String(b || '').split('.');
+    var n = Math.max(A.length, B.length);
+    for (var i = 0; i < n; i++) {
+      var x = parseInt(A[i] || '0', 10) || 0;
+      var y = parseInt(B[i] || '0', 10) || 0;
+      if (x !== y) return x - y;
+    }
+    return 0;
+  }
+
+  /* 本地服务地址：同源打开就用当前源，file:// 打开时退到固定端口 */
+  function localPanelApi() {
+    if (/^https?:$/.test(location.protocol)) return location.origin;
+    return 'http://127.0.0.1:' + (LOCAL_TOKEN_PORTS[0] || 8787);
+  }
+
+  /* 读仓库里的 manager.html 和本地版本比对。
+     走 GitHub API 而不是站点地址：Pages 不返回 CORS 头，跨源 fetch 会被浏览器拦掉；
+     API 有 CORS，file:// 打开也能用，还顺带避开 CDN 缓存。 */
+  function checkPanelUpdate(force) {
+    if (!state.cfg.slug || !state.cfg.token) {
+      if (force) toast('先连接仓库，才能读到仓库里的面板版本', 'bad');
+      return Promise.resolve(null);
+    }
+    return getFile('manager.html')
+      .then(function (f) {
+        if (!f || !f.text) throw new Error('读不到 manager.html');
+        var m = /PANEL_VERSION\s*=\s*['"]([^'"]+)['"]/.exec(f.text);
+        var remote = m ? m[1] : '';
+        var local = panelVersion();
+        if (!remote || !local) {
+          if (force) toast('仓库里的面板没有版本号，无法比对', 'bad');
+          return null;
+        }
+        if (cmpVer(remote, local) <= 0) {
+          if (force) toast('已是最新版本 v' + local, 'ok');
+          return null;
+        }
+        var skip = '';
+        try { skip = localStorage.getItem(PANEL_SKIP_KEY) || ''; } catch (e) {}
+        if (!force && skip === remote) return null;
+
+        panelPending = f.text;
+        var bar = $('updbar');
+        if (bar) {
+          $('updbarText').textContent = '面板有新版本 v' + remote + '（当前 v' + local + '）';
+          bar.hidden = false;
+        }
+        if (force) toast('发现新版本 v' + remote + '，看顶部提示条', 'ok');
+        return remote;
+      })
+      .catch(function (err) {
+        if (force) toast('检查失败：' + err.message, 'bad');
+        return null;
+      });
+  }
+
+  /* 一键更新：有本地服务就写文件，没有就下载一份 */
+  function applyPanelUpdate() {
+    if (!panelPending) return;
+    var btn = $('updbarApply');
+    btn.disabled = true;
+    btn.textContent = '更新中…';
+
+    function reset() {
+      btn.disabled = false;
+      btn.textContent = '立即更新';
+    }
+
+    fetchJsonTimeout(localPanelApi() + '/api/panel/info', 1600)
+      .then(function (info) {
+        if (!info || typeof info.version !== 'string') throw new Error('no-server');
+        return fetch(localPanelApi() + '/api/panel/update', {
+          method: 'POST',
+          headers: { 'Content-Type': 'text/html; charset=utf-8' },
+          body: panelPending
+        }).then(function (r) {
+          return r.json().catch(function () { return {}; }).then(function (d) {
+            if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+            return d;
+          });
+        });
+      })
+      .then(function (d) {
+        toast('已更新到 v' + d.version + '，正在重新加载…', 'ok');
+        setTimeout(function () { location.reload(); }, 700);
+      })
+      .catch(function (err) {
+        if (err && (err.message === 'no-server' || err.message === 'timeout')) {
+          downloadPanelFile();
+          reset();
+          return;
+        }
+        toast('更新失败：' + err.message + '（可手动 git pull 更新）', 'bad');
+        reset();
+      });
+  }
+
+  /* 没有本地服务（file:// 直接打开）时的退路：下载一份新的让用户覆盖 */
+  function downloadPanelFile() {
+    try {
+      var blob = new Blob([panelPending], { type: 'text/html;charset=utf-8' });
+      var a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'manager.html';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1500);
+      toast('已下载 manager.html，用它覆盖仓库里那份即可', 'ok');
+    } catch (e) {
+      toast('下载失败：' + e.message, 'bad');
+    }
+  }
+
+  function skipPanelVersion() {
+    var ver = (($('updbarText') || {}).textContent || '').match(/新版本 v([0-9.]+)/);
+    if (ver) { try { localStorage.setItem(PANEL_SKIP_KEY, ver[1]); } catch (e) {} }
+    if ($('updbar')) $('updbar').hidden = true;
+  }
+
+  /* 启动时静默检查：6 小时内只查一次，免得每次刷新都发请求 */
+  function maybeCheckPanelUpdate() {
+    var last = 0;
+    try { last = parseInt(localStorage.getItem(PANEL_CHECK_KEY) || '0', 10) || 0; } catch (e) {}
+    if (Date.now() - last < 6 * 3600 * 1000) return;
+    setTimeout(function () {
+      if (state.canWrite === null) return;   /* 还没连上仓库，别白跑一次 API */
+      try { localStorage.setItem(PANEL_CHECK_KEY, String(Date.now())); } catch (e) {}
+      checkPanelUpdate(false);
+    }, 2500);
   }
 
 
@@ -4755,6 +4945,21 @@
     if ($('pkgJb')) $('pkgJb').addEventListener('change', renderPkgList);
     if ($('pkgBits')) $('pkgBits').addEventListener('change', renderPkgList);
 
+    /* 面板自动更新 */
+    if ($('updbarApply')) $('updbarApply').addEventListener('click', applyPanelUpdate);
+    if ($('updbarClose')) $('updbarClose').addEventListener('click', skipPanelVersion);
+    if ($('btnCheckPanel')) {
+      $('btnCheckPanel').addEventListener('click', function () {
+        var btn = $('btnCheckPanel');
+        btn.disabled = true;
+        btn.textContent = '检查中…';
+        checkPanelUpdate(true).then(function () {
+          btn.disabled = false;
+          btn.textContent = '检查更新';
+        });
+      });
+    }
+
     var dz = $('dropzone'), input = $('fileInput');
     dz.addEventListener('click', function () { input.click(); });
     input.addEventListener('change', function () { uploadFiles(input.files); input.value = ''; });
@@ -4958,6 +5163,8 @@
     applyTheme();
     bind();
     refreshCollabLinks();
+    if ($('panelVerText')) $('panelVerText').textContent = 'v' + (panelVersion() || '—');
+    maybeCheckPanelUpdate();
 
     /* 地址里带 #token=… 的优先级高于本地保存 */
     var fromHash = readHashAuth();

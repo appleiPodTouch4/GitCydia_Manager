@@ -1362,6 +1362,13 @@ def main() -> int:
     if icons_src.exists():
         shutil.copytree(icons_src, public / "icons", dirs_exist_ok=True)
 
+    # 面板也发布一份：协作者可以直接下载最新版，面板的「自动更新」也从这个地址比对版本。
+    # 用自定义域名访问同一个文件，比 raw.githubusercontent.com 在国内稳得多。
+    manager_src = ROOT / "manager.html"
+    if manager_src.is_file():
+        shutil.copy2(manager_src, public / "manager.html")
+        print(f"== 面板已发布 {human_size(manager_src.stat().st_size)} → {base_url}/manager.html")
+
     # 源图标：Sileo / Cydia 固定读取仓库根目录的 CydiaIcon.png（不在 icons/ 里）
     icon_rel = str(repo_cfg.get("icon") or "")
     if icon_rel and "://" not in icon_rel:

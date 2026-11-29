@@ -5,3 +5,7 @@ __pycache__/
 .DS_Store
 .venv/
 .workbuddy/
+
+# 面板自动更新时留下的备份与半成品
+manager.html.bak
+manager.html.tmp

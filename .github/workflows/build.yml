@@ -10,6 +10,7 @@ on:
       - "config/**"
       - "templates/**"
       - "scripts/**"
+      - "manager.html"
       - ".github/workflows/build.yml"
   workflow_dispatch:
 

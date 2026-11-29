@@ -387,6 +387,30 @@ Depends: firmware (>= 5.1), mobilesubstrate, preferenceloader, applist, firmware
 
 让协作者 `git pull` 更新 `manager.html` 即可；只想改包不动设置的话，旧面板也能继续用。
 
+### 面板自动更新
+
+面板打开时会自己去仓库里读 `manager.html`，和本地这份的版本号比对，发现有新版就在顶部弹一条提示，点「立即更新」直接换掉本地文件并刷新。
+
+**版本号从哪来**：`manager.html` 顶部的 `window.PANEL_VERSION`，格式 `YYYY.MM.DD.N`。**改这个文件就要把它 +1**，否则别人不会收到更新提醒（改动本身不会有任何问题，只是没人被通知）。
+
+**怎么判断**：走 GitHub API 读仓库里的 `manager.html`（不是读站点地址——GitHub Pages 不返回 CORS 头，跨源 `fetch` 会被浏览器直接拦掉）。这种方式在 `file://` 下也能用，还顺带绕开 CDN 缓存。
+
+**检查时机**：启动 2.5 秒后静默查一次，6 小时内不重复；设置 → 高级 → 「面板版本」右边可以手动「检查更新」。点过提示条上的 `×` 会记住这个版本，同一个版本不再打扰。
+
+**一键更新做了三件事**：
+
+1. 调本地服务的 `/api/panel/update`，先把现有文件备份成 `manager.html.bak`；
+2. 写临时文件再 `os.replace` 原子替换，写一半断掉也不会留下半个 HTML；
+3. 成功后自动 `location.reload()`。
+
+本地服务只接受 `Origin` 为 `127.0.0.1` / `localhost` 的写入请求，其他来源一律 403，避免任意网页把面板替换掉。
+
+**没有本地服务时**（直接双击 `manager.html` 用 `file://` 打开）：改不了文件，会退化成下载一份新的 `manager.html`，用它覆盖仓库里那份即可。
+
+**给别人一份最新的**：构建时会把面板一起发布到站点根目录，直接访问 `https://<你的域名>/manager.html` 就能下载最新版，不用 `git pull`。
+
+> 旧面板没有这个功能，所以第一次升级还是得手动 `git pull` 一次（或从上面那个地址下载覆盖）。装上新版之后就会自己提醒了。
+
 自动识别不准（比如主体判断错）可以手动指定，写 `config/packages.json`：
 
 ```json

@@ -15,7 +15,9 @@ macOS 上直接双击仓库根目录的 start_manager.command 即可，等价于
   1. 依次尝试从 环境变量 / gh CLI / git credential / macOS 钥匙串 / ~/.config/gh
      取到本机已登录的 GitHub Token；
   2. 把仓库根目录的 manager.html 作为首页提供出来；
-  3. 提供 http://127.0.0.1:8787/api/local-token，页面一打开就自己来拿。
+  3. 提供 http://127.0.0.1:8787/api/local-token，页面一打开就自己来拿；
+  4. 提供 /api/panel/info 与 /api/panel/update，面板检测到新版本时可以把新版
+     写回仓库根目录的 manager.html（先备份成 manager.html.bak，再原子替换）。
 
 Token 只在内存里，不落盘、不打印完整值、也不会上传；服务只监听 127.0.0.1。
 """
@@ -23,6 +25,7 @@ Token 只在内存里，不落盘、不打印完整值、也不会上传；服�
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -34,6 +37,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MANAGER = ROOT / "manager.html"
 DEFAULT_PORT = 8787
+
+PANEL_VERSION_RE = re.compile(r"PANEL_VERSION\s*=\s*['\"]([^'\"]+)['\"]")
+PANEL_MAX_BYTES = 8 * 1024 * 1024
+
+
+def panel_version_of(data: bytes) -> str:
+    """从面板 HTML 里取 PANEL_VERSION，取不到返回空串。"""
+    m = PANEL_VERSION_RE.search(data.decode("utf-8", "replace"))
+    return m.group(1) if m else ""
+
+
+def origin_is_loopback(origin: str) -> bool:
+    """只允许本机面板发起写操作，防止任意网页 POST 过来替换面板。
+
+    file:// 打开时浏览器发的 Origin 是 null，这种情况不授权写入（降级成下载文件）。
+    """
+    return bool(re.match(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$",
+                         (origin or "").strip()))
 
 
 # --------------------------------------------------------------------------
@@ -191,10 +212,53 @@ class Handler(SimpleHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET, OPTIONS")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "*")
         self.send_header("Access-Control-Allow-Private-Network", "true")
         self.end_headers()
+
+    def do_POST(self):
+        path = self.path.split("?")[0]
+        if path != "/api/panel/update":
+            self._json({"error": "not found"}, 404)
+            return
+
+        if not origin_is_loopback(self.headers.get("Origin") or ""):
+            self._json({"error": "只接受本机页面的更新请求"}, 403)
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0 or length > PANEL_MAX_BYTES:
+            self._json({"error": "内容为空或超过 8MB"}, 400)
+            return
+
+        body = self.rfile.read(length)
+        head = body[:4096].upper()
+        if b"<!DOCTYPE HTML" not in head and b"<HTML" not in head:
+            self._json({"error": "内容不像 HTML，拒绝写入"}, 400)
+            return
+        new_ver = panel_version_of(body)
+        if not new_ver:
+            self._json({"error": "缺少 PANEL_VERSION，拒绝写入"}, 400)
+            return
+
+        backup = MANAGER.with_name(MANAGER.name + ".bak")
+        try:
+            if MANAGER.is_file():
+                shutil.copy2(MANAGER, backup)
+            tmp = MANAGER.with_name(MANAGER.name + ".tmp")
+            tmp.write_bytes(body)
+            os.replace(tmp, MANAGER)   # 原子替换，写一半断电也不会留下半个文件
+        except OSError as e:
+            self._json({"error": "写入失败：" + str(e)}, 500)
+            return
+
+        print("  面板已更新 → v%s（旧版备份在 %s）" % (new_ver, backup.name))
+        self._json({"ok": True, "version": new_ver, "bytes": len(body),
+                    "backup": str(backup)})
 
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -205,6 +269,19 @@ class Handler(SimpleHTTPRequestHandler):
                 "source": self.token_source or "",
                 "slug": self.slug or "",
                 "login": self.login or "",
+            })
+            return
+
+        if path == "/api/panel/info":
+            try:
+                data = MANAGER.read_bytes()
+            except OSError as e:
+                self._json({"error": "读不到 manager.html：" + str(e)}, 500)
+                return
+            self._json({
+                "version": panel_version_of(data),
+                "path": str(MANAGER),
+                "bytes": len(data),
             })
             return
 
