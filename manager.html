@@ -10,7 +10,7 @@
 <script>
   /* 面板版本：每次改这个文件都要把日期后缀 +1，格式 YYYY.MM.DD.N。
      面板会拿它和站点上的 manager.html 比对，决定是否提示「有新版本」。 */
-  window.PANEL_VERSION = '2026.11.29.1';
+  window.PANEL_VERSION = '2026.12.06.1';
 </script>
 <script>
   /* 尽早应用主题与折叠状态，避免首帧闪烁 */
@@ -4984,6 +4984,31 @@
       if (e.dataTransfer && e.dataTransfer.files) uploadFiles(e.dataTransfer.files);
     });
 
+    /* 全局文件拖拽：把 .deb 拖到窗口任意位置自动切到插件管理并上传，不影响分类页内部拖拽 */
+    function isExternalFileDrag(e) {
+      if (fb.dragPath) return false;
+      var dt = e.dataTransfer;
+      return !!(dt && dt.types && Array.prototype.indexOf.call(dt.types, 'Files') >= 0);
+    }
+    window.addEventListener('dragover', function (e) {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      if (state.page !== 'packages') go('packages');
+      dz.classList.add('over');
+    });
+    window.addEventListener('dragleave', function (e) {
+      if (!e.relatedTarget) dz.classList.remove('over');
+    });
+    window.addEventListener('drop', function (e) {
+      if (!isExternalFileDrag(e)) return;
+      e.preventDefault();
+      dz.classList.remove('over');
+      if (e.target && e.target.closest && e.target.closest('#dropzone')) return;
+      if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
+        uploadFiles(e.dataTransfer.files);
+      }
+    });
+
     $('btnSaveRepo').addEventListener('click', function () {
       saveRepoForm().catch(function () {});
     });
@@ -5159,6 +5184,45 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* 桌面客户端桥接                                                      */
+  /* ------------------------------------------------------------------ */
+  window.__gitcydiaHasUnsaved = function () { return stagedCount() > 0; };
+  window.__gitcydiaPickDeb = function () {
+    go('packages');
+    if ($('fileInput')) $('fileInput').click();
+  };
+  window.__gitcydiaImportStaged = function (items) {
+    if (!items || !items.length) return;
+    go('packages');
+    var tries = 0;
+    function waitReady() {
+      if (state.cfg.token && state.canWrite !== null && $('upCat') && $('upCat').options.length > 0) {
+        Promise.all(items.map(function (it) {
+          return fetch('/api/staged-file/' + encodeURIComponent(it.id))
+            .then(function (r) {
+              if (!r.ok) throw new Error('读取文件失败：' + it.name);
+              return r.blob();
+            })
+            .then(function (blob) {
+              return new File([blob], it.name, { type: 'application/vnd.debian.binary-package' });
+            });
+        })).then(function (files) {
+          uploadFiles(files);
+        }).catch(function (err) {
+          toast('导入文件失败：' + err.message, 'bad');
+        });
+        return;
+      }
+      if (++tries < 100) {
+        setTimeout(waitReady, 150);
+      } else {
+        toast('尚未连接到仓库，无法上传拖入的文件', 'warn');
+      }
+    }
+    waitReady();
+  };
+
+  /* ------------------------------------------------------------------ */
   /* 启动                                                                */
   /* ------------------------------------------------------------------ */
   function init() {
@@ -5173,6 +5237,10 @@
 
     applyTheme();
     bind();
+    try {
+      var startPage = new URLSearchParams(location.search).get('page');
+      if (startPage && document.getElementById('page-' + startPage)) go(startPage);
+    } catch (e) {}
     refreshCollabLinks();
     if ($('panelVerText')) $('panelVerText').textContent = 'v' + (panelVersion() || '—');
     maybeCheckPanelUpdate();

@@ -9,3 +9,6 @@ __pycache__/
 # 面板自动更新时留下的备份与半成品
 manager.html.bak
 manager.html.tmp
+
+# 原生 macOS 桌面端编译产物
+GitCydia Manager.app/

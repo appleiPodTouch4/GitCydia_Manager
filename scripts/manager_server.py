@@ -22,6 +22,7 @@ macOS 上直接双击仓库根目录的 start_manager.command 即可，等价于
 Token 只在内存里，不落盘、不打印完整值、也不会上传；服务只监听 127.0.0.1。
 """
 
+import hmac
 import json
 import os
 import re
@@ -30,6 +31,8 @@ import socket
 import subprocess
 import sys
 import threading
+import time
+import uuid
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,6 +40,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 MANAGER = ROOT / "manager.html"
 DEFAULT_PORT = 8787
+APP_SECRET = os.environ.get("GITCYDIA_APP_SECRET", "").strip()
+STAGED_FILES = {}
+STAGED_LOCK = threading.Lock()
 
 PANEL_VERSION_RE = re.compile(r"PANEL_VERSION\s*=\s*['\"]([^'\"]+)['\"]")
 PANEL_MAX_BYTES = 8 * 1024 * 1024
@@ -219,46 +225,76 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?")[0]
-        if path != "/api/panel/update":
-            self._json({"error": "not found"}, 404)
+
+        if path == "/api/panel/update":
+            if not origin_is_loopback(self.headers.get("Origin") or ""):
+                self._json({"error": "只接受本机页面的更新请求"}, 403)
+                return
+
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = 0
+            if length <= 0 or length > PANEL_MAX_BYTES:
+                self._json({"error": "内容为空或超过 8MB"}, 400)
+                return
+
+            body = self.rfile.read(length)
+            head = body[:4096].upper()
+            if b"<!DOCTYPE HTML" not in head and b"<HTML" not in head:
+                self._json({"error": "内容不像 HTML，拒绝写入"}, 400)
+                return
+            new_ver = panel_version_of(body)
+            if not new_ver:
+                self._json({"error": "缺少 PANEL_VERSION，拒绝写入"}, 400)
+                return
+
+            backup = MANAGER.with_name(MANAGER.name + ".bak")
+            try:
+                if MANAGER.is_file():
+                    shutil.copy2(MANAGER, backup)
+                tmp = MANAGER.with_name(MANAGER.name + ".tmp")
+                tmp.write_bytes(body)
+                os.replace(tmp, MANAGER)   # 原子替换，写一半断电也不会留下半个文件
+            except OSError as e:
+                self._json({"error": "写入失败：" + str(e)}, 500)
+                return
+
+            print("  面板已更新 → v%s（旧版备份在 %s）" % (new_ver, backup.name))
+            self._json({"ok": True, "version": new_ver, "bytes": len(body),
+                        "backup": str(backup)})
             return
 
-        if not origin_is_loopback(self.headers.get("Origin") or ""):
-            self._json({"error": "只接受本机页面的更新请求"}, 403)
+        if path == "/api/stage-files":
+            secret = self.headers.get("X-App-Secret", "")
+            if not APP_SECRET or not hmac.compare_digest(secret, APP_SECRET):
+                self._json({"error": "forbidden"}, 403)
+                return
+
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                raw = self.rfile.read(max(0, min(length, 1024 * 1024)))
+                payload = json.loads(raw.decode("utf-8") or "{}")
+            except Exception as e:
+                self._json({"error": "bad json: " + str(e)}, 400)
+                return
+
+            items = []
+            for p_str in payload.get("paths") or []:
+                try:
+                    p = Path(str(p_str)).resolve()
+                    if not p.is_file() or p.suffix.lower() != ".deb":
+                        continue
+                    fid = uuid.uuid4().hex
+                    with STAGED_LOCK:
+                        STAGED_FILES[fid] = p
+                    items.append({"id": fid, "name": p.name, "size": p.stat().st_size})
+                except Exception:
+                    continue
+            self._json({"items": items})
             return
 
-        try:
-            length = int(self.headers.get("Content-Length") or 0)
-        except ValueError:
-            length = 0
-        if length <= 0 or length > PANEL_MAX_BYTES:
-            self._json({"error": "内容为空或超过 8MB"}, 400)
-            return
-
-        body = self.rfile.read(length)
-        head = body[:4096].upper()
-        if b"<!DOCTYPE HTML" not in head and b"<HTML" not in head:
-            self._json({"error": "内容不像 HTML，拒绝写入"}, 400)
-            return
-        new_ver = panel_version_of(body)
-        if not new_ver:
-            self._json({"error": "缺少 PANEL_VERSION，拒绝写入"}, 400)
-            return
-
-        backup = MANAGER.with_name(MANAGER.name + ".bak")
-        try:
-            if MANAGER.is_file():
-                shutil.copy2(MANAGER, backup)
-            tmp = MANAGER.with_name(MANAGER.name + ".tmp")
-            tmp.write_bytes(body)
-            os.replace(tmp, MANAGER)   # 原子替换，写一半断电也不会留下半个文件
-        except OSError as e:
-            self._json({"error": "写入失败：" + str(e)}, 500)
-            return
-
-        print("  面板已更新 → v%s（旧版备份在 %s）" % (new_ver, backup.name))
-        self._json({"ok": True, "version": new_ver, "bytes": len(body),
-                    "backup": str(backup)})
+        self._json({"error": "not found"}, 404)
 
     def do_GET(self):
         path = self.path.split("?")[0]
@@ -283,6 +319,30 @@ class Handler(SimpleHTTPRequestHandler):
                 "path": str(MANAGER),
                 "bytes": len(data),
             })
+            return
+
+        if APP_SECRET and path.startswith("/api/staged-file/"):
+            fid = path[len("/api/staged-file/"):]
+            with STAGED_LOCK:
+                target = STAGED_FILES.pop(fid, None)
+            if not target or not target.is_file():
+                self._json({"error": "not found"}, 404)
+                return
+            try:
+                size = target.stat().st_size
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(size))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                with target.open("rb") as fp:
+                    while True:
+                        chunk = fp.read(256 * 1024)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+            except Exception:
+                pass
             return
 
         if path in ("/", "/index.html", "/manager.html"):
@@ -351,7 +411,27 @@ def main():
 
     Handler.token, Handler.token_source = find_token()
     Handler.slug = args.slug or detect_slug()
-    Handler.login = whoami(Handler.token)
+
+    if APP_SECRET:
+        # 桌面 App 模式下后台查询登录名，不阻塞窗口启动
+        def _bg_whoami():
+            Handler.login = whoami(Handler.token)
+        threading.Thread(target=_bg_whoami, daemon=True).start()
+
+        # 父进程退出后自动结束，避免残留后台服务
+        parent_pid = os.getppid()
+        def _watch_parent():
+            while True:
+                time.sleep(2)
+                if os.getppid() != parent_pid:
+                    os._exit(0)
+                try:
+                    os.kill(parent_pid, 0)
+                except OSError:
+                    os._exit(0)
+        threading.Thread(target=_watch_parent, daemon=True).start()
+    else:
+        Handler.login = whoami(Handler.token)
 
     url = "http://127.0.0.1:%d/" % port
     print("")
@@ -374,8 +454,11 @@ def main():
     try:
         httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     except OSError as e:
-        print("启动失败：" + str(e))
+        print("启动失败：" + str(e), flush=True)
         return 1
+
+    if APP_SECRET:
+        print("READY " + url, flush=True)
 
     if not args.no_open:
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
