@@ -49,6 +49,12 @@ FIELD_ORDER = [
 #              deb 里的路径看着和 rootful 一样，靠 .jbroot 标记 + 架构区分
 # 根目录（debs/ 下没进分类文件夹）的包归到这个分类
 UNCATEGORIZED_SLUG = "uncategorized"
+
+# 老设备（iOS 10 以下）不信任 Let's Encrypt 根证书，装源会报
+# 「Method https has died unexpectedly」；源主页给一条装根证书的入口。
+# 该站点的证书链挂在 GlobalSign Root CA 下，且仍支持 TLS 1.0 + CBC，
+# 老设备自己就能打开。可在 config/repo.json 用 certUrl 覆盖。
+DEFAULT_CERT_URL = "https://ios-certificates.gujiangjiang.com/"
 JB_LABELS = {
     "rootful": "Rootful",
     "rootless": "Rootless",
@@ -1268,6 +1274,7 @@ def render_index(template: str, repo_cfg: dict, entries: list[dict], base_url: s
         "{{CYDIA_LINK}}": "cydia://url/https://cydia.saurik.com/api/share#?source=" + encoded,
         "{{SILEO_LINK}}": "sileo://source/" + repo_url,
         "{{ZEBRA_LINK}}": "zbra://sources/add/" + repo_url,
+        "{{CERT_URL}}": esc(repo_cfg.get("certUrl") or DEFAULT_CERT_URL),
         "{{ICON_URL}}": esc(url_join(base_url, repo_cfg.get("icon", ""))),
         "{{MAINTAINER}}": esc(repo_cfg.get("author") or repo_cfg.get("maintainer", "")),
         "{{LINKS}}": links_html,

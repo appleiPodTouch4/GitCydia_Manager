@@ -5,6 +5,7 @@
   "banner": "icons/banner.png",
   "baseUrl": "",
   "customDomain": "apt.20090126.xyz",
+  "certUrl": "https://ios-certificates.gujiangjiang.com/",
   "maintainer": "YourName <you@example.com>",
   "author": "MrY0000",
   "section": "Tweaks",

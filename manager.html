@@ -10,7 +10,7 @@
 <script>
   /* 面板版本：每次改这个文件都要把日期后缀 +1，格式 YYYY.MM.DD.N。
      面板会拿它和站点上的 manager.html 比对，决定是否提示「有新版本」。 */
-  window.PANEL_VERSION = '2026.12.06.1';
+  window.PANEL_VERSION = '2026.12.14.1';
 </script>
 <script>
   /* 尽早应用主题与折叠状态，避免首帧闪烁 */
@@ -1467,6 +1467,13 @@
                 <div class="row-ctrl">
                   <input type="text" id="repoBaseUrl" placeholder="https://yourname.github.io/my-repo">
                   <div class="row-hint" id="baseUrlHint">留空则自动推断为 GitHub Pages 地址。填了上面的自定义域名后，这里会被忽略</div>
+                </div>
+              </div>
+              <div class="row row-form">
+                <div class="row-label">老设备装源</div>
+                <div class="row-ctrl">
+                  <a id="certLink" href="https://ios-certificates.gujiangjiang.com/" target="_blank" rel="noopener">无法添加源?点我安装证书</a>
+                  <div class="row-hint">iOS 10 以下的设备不信任 Let's Encrypt 根证书，装源会报「Method https has died unexpectedly」。先让设备打开这个链接装根证书；或在 GitHub Pages 里关掉 Enforce HTTPS，让老设备用 http:// 地址</div>
                 </div>
               </div>
             </div>
@@ -4374,6 +4381,7 @@
     $('repoSection').value = r.section || '';
     $('repoBaseUrl').value = r.baseUrl || '';
     $('repoDomain').value = r.customDomain || '';
+    if ($('certLink') && r.certUrl) $('certLink').href = r.certUrl;
     $('repoLinks').value = (r.links || []).map(function (l) {
       return (l.title || '') + '|' + (l.url || '');
     }).join('\n');

@@ -108,6 +108,12 @@
     font-family: inherit; cursor: pointer; height: 34px;
   }
   .hint { color: #6e6e73; font-size: 11.5px; margin: 10px 0 0; line-height: 1.5; }
+  /* 老设备装源提示：装根证书 */
+  .cert-tip { margin-top: 12px; }
+  .cert-tip a {
+    color: {{ACCENT}}; text-decoration: none;
+    border-bottom: 1px dotted {{ACCENT}}; padding-bottom: 1px;
+  }
 
   /* ---------- 分类筛选 ---------- */
   .chips {
@@ -309,6 +315,7 @@
       <button type="button" onclick="copyUrl(this)">复制</button>
     </div>
     <p class="hint">在 iPhone / iPad 上点击对应按钮，即可自动把本源添加到 Cydia、Sileo 或 Zebra。</p>
+    <p class="hint cert-tip"><a href="{{CERT_URL}}" target="_blank" rel="noopener">无法添加源?点我安装证书</a></p>
   </div>
 
   {{CHIPS}}
