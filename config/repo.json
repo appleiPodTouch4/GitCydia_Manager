@@ -29,6 +29,11 @@
       "slug": "any_else",
       "name": "杂七杂八",
       "order": 4
+    },
+    {
+      "slug": "wrong-tweaks",
+      "name": "wrong tweaks",
+      "order": 5
     }
   ],
   "architectures": [
